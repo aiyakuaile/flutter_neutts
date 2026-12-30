@@ -137,8 +137,10 @@ jobs:
       - name: Package tarball
         shell: bash
         run: |
-          cd "$GITHUB_WORKSPACE/pkg"
-          tar -czf "$GITHUB_WORKSPACE/flutter_neutts-${{ steps.ver.outputs.version }}-${{ matrix.platform }}.tar.gz" .
+          # Relative paths only: on Windows $GITHUB_WORKSPACE contains a
+          # drive-letter colon, which tar reads as a remote host.
+          cd pkg
+          tar -czf "../flutter_neutts-${{ steps.ver.outputs.version }}-${{ matrix.platform }}.tar.gz" .
 
       - uses: actions/upload-artifact@v4
         with:
