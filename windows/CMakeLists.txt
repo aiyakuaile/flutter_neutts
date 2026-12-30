@@ -67,6 +67,7 @@ endif()
 set(flutter_neutts_bundled_libraries "${_dll}" PARENT_SCOPE)
 
 # Ship the text front-end data beside the executable.
-if(EXISTS "${_dir}/neutts-data")
-  install(DIRECTORY "${_dir}/neutts-data" DESTINATION "${CMAKE_INSTALL_PREFIX}")
+if(NOT EXISTS "${_dir}/neutts-data")
+  message(FATAL_ERROR "flutter_neutts: neutts-data missing after extracting ${_asset}")
 endif()
+install(DIRECTORY "${_dir}/neutts-data" DESTINATION "${CMAKE_INSTALL_PREFIX}")

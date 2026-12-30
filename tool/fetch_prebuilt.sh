@@ -13,7 +13,9 @@ BASE="https://github.com/aiyakuaile/flutter_neutts/releases/download/v${VERSION}
 ASSET="flutter_neutts-${VERSION}-${PLATFORM}.tar.gz"
 
 mkdir -p "$DEST"
-if [ -f "$DEST/.fetched-${ASSET}" ]; then
+# Skip only when the marker AND the extracted payload are both present;
+# a stale marker with a deleted/partial payload must re-download.
+if [ -f "$DEST/.fetched-${ASSET}" ] && [ -n "$(find "$DEST" -maxdepth 2 \( -name '*.xcframework' -o -name 'libneutts.*' -o -name 'neutts.dll' \) -print -quit 2>/dev/null)" ]; then
   exit 0
 fi
 

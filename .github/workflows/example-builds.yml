@@ -1,0 +1,101 @@
+name: Example builds
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "windows/**"
+      - "linux/**"
+      - "macos/**"
+      - "ios/**"
+      - "tool/**"
+      - "example/**"
+      - "lib/**"
+      - "pubspec.yaml"
+      - "prebuilt_version.txt"
+      - ".github/workflows/example-builds.yml"
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Build example (Windows debug)
+        working-directory: example
+        run: |
+          flutter pub get
+          flutter build windows --debug
+      - name: Verify neutts.dll and neutts-data are packaged
+        shell: bash
+        run: |
+          out=example/build/windows/x64/runner/Debug
+          ls -la "$out"
+          test -f "$out/neutts.dll"
+          test -d "$out/neutts-data"
+          test "$(find "$out/neutts-data" -type f | wc -l)" -ge 8
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Build example (Linux debug)
+        working-directory: example
+        run: |
+          flutter pub get
+          flutter build linux --debug
+      - name: Verify libneutts.so and neutts-data are packaged
+        run: |
+          out=example/build/linux/x64/debug/bundle
+          ls -la "$out" "$out/lib"
+          test -f "$out/lib/libneutts.so"
+          test -d "$out/neutts-data"
+          test "$(find "$out/neutts-data" -type f | wc -l)" -ge 8
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Build example (macOS debug)
+        working-directory: example
+        run: |
+          flutter pub get
+          flutter build macos --debug
+      - name: Verify NeuTTS framework and neutts-data are packaged
+        run: |
+          app=$(find example/build/macos -name '*.app' -maxdepth 5 | head -1)
+          echo "app: $app"
+          find "$app" -path '*NeuTTS*' | head -30
+          find "$app" -name 'zh_g2p.bin' | grep .
+
+  ios:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Build example (iOS debug, no codesign)
+        working-directory: example
+        run: |
+          flutter pub get
+          flutter build ios --debug --no-codesign
+      - name: Verify NeuTTS framework and neutts-data are packaged
+        run: |
+          app=$(find example/build/ios -name '*.app' -maxdepth 4 | head -1)
+          echo "app: $app"
+          find "$app" -path '*NeuTTS*' | head -30
+          find "$app" -name 'zh_g2p.bin' | grep .
