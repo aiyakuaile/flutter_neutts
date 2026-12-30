@@ -142,8 +142,15 @@ class NeuTts {
     Uint8List? voiceBytes,
     required String transcript,
     required String language,
+    NeuTtsDownloadProgress? onProgress,
   }) =>
       throw UnsupportedError('voiceOpenWeb is only available on web');
+
+  /// Web only: pre-downloads [url] into the browser Cache API.
+  /// Throws on native platforms.
+  static Future<void> cacheWebFile(String url,
+          {NeuTtsDownloadProgress? onProgress}) =>
+      throw UnsupportedError('NeuTts.cacheWebFile is only available on web');
 
   /// Whole-utterance synthesis as a Future. On native this still runs on
   /// the calling isolate (use a worker isolate for long text); on web it

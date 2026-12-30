@@ -23,3 +23,8 @@ jobs:
             while IFS= read -r line; do echo "::error::$line"; done < analyze.log
           fi
           exit "$code"
+      - name: example download tests
+        working-directory: example
+        run: |
+          flutter pub get
+          flutter test test/download_test.dart

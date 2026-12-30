@@ -106,52 +106,74 @@ class NeuTts {
     final threaded = _crossOriginIsolated;
     final stem = threaded ? 'neutts-web-mt' : 'neutts-web';
 
-    // Fetch engine + model in parallel, reporting combined progress.
-    var done = 0;
-    var total = 0;
-    final countedTotals = <String>{};
-    void report(String label) => onProgress?.call(
-        total == 0 ? 0 : (done / total).clamp(0.0, 1.0), label);
+    // Fetch sequentially so each label's fraction is that file's own
+    // progress and only moves forward. (Parallel fetches with a
+    // combined denominator made per-file bars jump backwards whenever
+    // another file's Content-Length joined the total.)
     Future<Uint8List> fetch(String url, String label) =>
         _fetchCached(url, onBytes: (received, length) {
-          // Each file's Content-Length counts once toward the combined
-          // total; done accumulates across all parallel fetches.
-          if (length > 0 && countedTotals.add(url)) total += length;
-          done += received;
-          report(label);
+          onProgress?.call(
+              length == 0 ? 0 : (received / length).clamp(0.0, 1.0), label);
         });
 
-    final results = await Future.wait([
-      fetch('$base$stem.mjs', 'engine'),
-      fetch('$base$stem.wasm', 'engine'),
-      backboneBytes != null
-          ? Future.value(backboneBytes)
-          : fetch(backboneUrl!, 'backbone'),
-      decoderBytes != null
-          ? Future.value(decoderBytes)
-          : fetch(decoderUrl!, 'decoder'),
-    ]);
-    final mjsBytes = results[0];
-    final wasmBytes = results[1];
+    final engineUrls = ['$base$stem.mjs', '$base$stem.wasm'];
+    final modelUrls = [
+      if (backboneUrl != null) backboneUrl,
+      if (decoderUrl != null) decoderUrl,
+    ];
+    try {
+      final mjsBytes = await fetch(engineUrls[0], 'engine');
+      final wasmBytes = await fetch(engineUrls[1], 'engine');
+      final backbone = backboneBytes ?? await fetch(backboneUrl!, 'backbone');
+      final decoder = decoderBytes ?? await fetch(decoderUrl!, 'decoder');
 
-    final module = await _loadModule(mjsBytes, wasmBytes, threaded);
-    final tts = NeuTts._(module, threaded);
-    tts._installCallbacks();
-    tts._writeFile('/model/backbone.gguf', results[2]);
-    tts._writeFile('/model/decoder.gguf', results[3]);
-    final id = tts._nextId++;
-    final opened = Completer<int>();
-    tts._pending[id] = opened;
-    module.callMethod<JSAny?>(
-        '_nw_open'.toJS,
-        id.toJS,
-        tts._newUtf8('/model/backbone.gguf').toJS,
-        tts._newUtf8('/model/decoder.gguf').toJS);
-    final status = await opened.future;
-    if (status != 0) {
-      throw NeuTtsException(status, tts._lastError());
+      final module = await _loadModule(mjsBytes, wasmBytes, threaded);
+      final tts = NeuTts._(module, threaded);
+      tts._installCallbacks();
+      tts._writeFile('/model/backbone.gguf', backbone);
+      tts._writeFile('/model/decoder.gguf', decoder);
+      final id = tts._nextId++;
+      final opened = Completer<int>();
+      tts._pending[id] = opened;
+      module.callMethod<JSAny?>(
+          '_nw_open'.toJS,
+          id.toJS,
+          tts._newUtf8('/model/backbone.gguf').toJS,
+          tts._newUtf8('/model/decoder.gguf').toJS);
+      final status = await opened.future;
+      if (status != 0) {
+        throw NeuTtsException(status, tts._lastError());
+      }
+      return tts;
+    } catch (_) {
+      // A corrupt/truncated cache entry must not brick every future
+      // visit: evict what we may have cached so a retry re-downloads.
+      await _evictCache([...engineUrls, ...modelUrls]);
+      rethrow;
     }
-    return tts;
+  }
+
+  /// Downloads [url] into the Cache API without opening anything, so
+  /// an app can pre-fetch e.g. the cloning encoder with its own
+  /// progress row. Whole-file retry only: the Cache API has no
+  /// resumable partial state.
+  static Future<void> cacheWebFile(String url,
+      {NeuTtsDownloadProgress? onProgress}) async {
+    await _fetchCached(url, onBytes: (received, length) {
+      onProgress?.call(
+          length == 0 ? 0 : (received / length).clamp(0.0, 1.0), 'file');
+    });
+  }
+
+  static Future<void> _evictCache(List<String> urls) async {
+    try {
+      final cache = await web.window.caches.open('flutter-neutts-v1').toDart;
+      for (final url in urls) {
+        await cache.delete(url.toJS).toDart;
+      }
+    } catch (_) {
+      // Best effort: eviction failure must not mask the real error.
+    }
   }
 
   bool supportsLanguage(String language) {
@@ -183,12 +205,17 @@ class NeuTts {
     Uint8List? voiceBytes,
     required String transcript,
     required String language,
+    NeuTtsDownloadProgress? onProgress,
   }) async {
     _checkOpen();
     if ((voiceUrl == null) == (voiceBytes == null)) {
       throw ArgumentError('pass exactly one of voiceUrl/voiceBytes');
     }
-    final bytes = voiceBytes ?? await _fetchCached(voiceUrl!);
+    final bytes = voiceBytes ??
+        await _fetchCached(voiceUrl!, onBytes: (received, length) {
+          onProgress?.call(
+              length == 0 ? 0 : (received / length).clamp(0.0, 1.0), 'voice');
+        });
     final path = '/voices/$name.mtv';
     _writeFile(path, bytes);
     final id = _nextId++;
@@ -307,13 +334,10 @@ class NeuTts {
     if ((encoderUrl == null) == (encoderBytes == null)) {
       throw ArgumentError('pass exactly one of encoderUrl/encoderBytes');
     }
-    var receivedTotal = 0;
     final bytes = encoderBytes ??
         await _fetchCached(encoderUrl!, onBytes: (received, total) {
-          receivedTotal += received;
           onProgress?.call(
-              total == 0 ? 0 : (receivedTotal / total).clamp(0.0, 1.0),
-              'encoder');
+              total == 0 ? 0 : (received / total).clamp(0.0, 1.0), 'encoder');
         });
     _writeFile('/model/encoder.gguf', bytes);
     final outPath = '/voices/$name.mtv';
@@ -550,20 +574,58 @@ window.dispatchEvent(new Event('$key'));
 
   /// Fetches [url] through the Cache API: first visit downloads (with
   /// progress), later visits are served from cache.
+  ///
+  /// Rigor rules: a response is cached only after its full body has
+  /// arrived and matches Content-Length (when sent), so a truncated
+  /// download can never poison the cache; a cached entry whose stored
+  /// length disagrees with its body is evicted and re-fetched; network
+  /// failures and 5xx retry the whole file once with backoff (the
+  /// Cache API keeps no partial state, so there is no byte-range
+  /// resume on web); a 30 s stall aborts the attempt. [onBytes]
+  /// reports absolute received/total for this file, resetting to 0
+  /// when an attempt restarts.
   static Future<Uint8List> _fetchCached(String url,
-      {void Function(int receivedDelta, int totalLength)? onBytes}) async {
+      {void Function(int received, int totalLength)? onBytes}) async {
     final cache = await web.window.caches.open('flutter-neutts-v1').toDart;
     final cached = await cache.match(url.toJS).toDart;
     if (cached != null) {
       final buf = await cached.arrayBuffer().toDart;
       final bytes = buf.toDart.asUint8List();
-      onBytes?.call(bytes.length, bytes.length);
-      return bytes;
+      final declared =
+          int.tryParse(cached.headers.get('content-length') ?? '') ?? 0;
+      if (bytes.isNotEmpty && (declared == 0 || declared == bytes.length)) {
+        onBytes?.call(bytes.length, bytes.length);
+        return bytes;
+      }
+      await cache.delete(url.toJS).toDart; // corrupt entry: re-fetch
     }
+    Object? lastError;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      if (attempt > 0) {
+        onBytes?.call(0, 0);
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
+      try {
+        return await _fetchOnce(cache, url, onBytes);
+      } catch (e) {
+        lastError = e;
+        // 4xx will not fix itself; network/CORS/5xx/stall may.
+        if (e is NeuTtsException && e.message.startsWith('HTTP 4')) rethrow;
+      }
+    }
+    throw lastError!;
+  }
+
+  static Future<Uint8List> _fetchOnce(web.Cache cache, String url,
+      void Function(int received, int totalLength)? onBytes) async {
     final web.Response response;
     try {
-      response = await web.window.fetch(url.toJS).toDart;
+      response = await web.window.fetch(url.toJS).toDart.timeout(
+          const Duration(seconds: 30),
+          onTimeout: () =>
+              throw NeuTtsException(-1, 'timed out fetching $url'));
     } catch (e) {
+      if (e is NeuTtsException) rethrow;
       // Browsers hide the cause: CORS block and network failure both
       // surface as "TypeError: Failed to fetch".
       throw NeuTtsException(
@@ -583,29 +645,52 @@ window.dispatchEvent(new Event('$key'));
     if (reader == null) {
       final buf = await response.arrayBuffer().toDart;
       final bytes = buf.toDart.asUint8List();
+      _requireComplete(url, bytes.length, total);
       onBytes?.call(bytes.length, total);
       await _cachePut(cache, url, bytes);
       return bytes;
     }
+    var received = 0;
     while (true) {
-      final result =
-          await reader.callMethod<JSPromise>('read'.toJS).toDart as JSObject;
+      final result = await reader
+          .callMethod<JSPromise>('read'.toJS)
+          .toDart
+          .timeout(const Duration(seconds: 30),
+              onTimeout: () => throw NeuTtsException(-1,
+                  'download stalled for $url (30 s without data)')) as JSObject;
       final doneFlag = result.getProperty<JSBoolean>('done'.toJS).toDart;
       if (doneFlag) break;
       final chunk = result.getProperty<JSUint8Array>('value'.toJS).toDart;
       builder.add(chunk);
-      onBytes?.call(chunk.length, total);
+      received += chunk.length;
+      onBytes?.call(received, total);
     }
     final bytes = builder.takeBytes();
+    _requireComplete(url, bytes.length, total);
     await _cachePut(cache, url, bytes);
     return bytes;
+  }
+
+  static void _requireComplete(String url, int received, int total) {
+    if (total > 0 && received != total) {
+      throw NeuTtsException(-1,
+          'incomplete download for $url ($received/$total bytes); not cached');
+    }
+    if (received == 0) {
+      throw NeuTtsException(-1, 'empty download for $url; not cached');
+    }
   }
 
   static Future<void> _cachePut(
       web.Cache cache, String url, Uint8List bytes) async {
     try {
+      final headers = web.Headers();
+      headers.set('content-length', '${bytes.length}');
       await cache
-          .put(url.toJS, web.Response(bytes.toJS as web.BodyInit))
+          .put(
+              url.toJS,
+              web.Response(bytes.toJS as web.BodyInit,
+                  web.ResponseInit(headers: headers)))
           .toDart;
     } catch (_) {
       // Cache quota/permission failures must not break synthesis.

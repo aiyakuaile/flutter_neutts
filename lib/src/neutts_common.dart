@@ -10,8 +10,10 @@ class NeuTtsException implements Exception {
   String toString() => 'NeuTtsException(status=$status): $message';
 }
 
-/// Progress callback for web downloads: [fraction] is 0..1 across all
-/// files being fetched, [label] names the current file.
+/// Progress callback for web downloads: [fraction] is the 0..1
+/// progress of the single file named by [label] (never an aggregate
+/// across files, so a per-file progress bar only moves forward; a
+/// whole-file retry restarts that file's fraction from 0).
 typedef NeuTtsDownloadProgress = void Function(double fraction, String label);
 
 /// One spoken word and when it is heard, in seconds from the start of

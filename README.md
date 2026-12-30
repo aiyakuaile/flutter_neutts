@@ -124,7 +124,10 @@ in the upstream repo / model mirror).
 
 ## Try the example
 
-The `example/` app exercises every plugin feature: model download with
+The `example/` app exercises every plugin feature: a demo home page
+plus a dedicated Downloads page (per-file description/size/progress,
+resumable native downloads with source fallback and SHA256
+verification), model download with
 progress and SHA256 verification, voice/language selection, whole-utterance
 and streaming synthesis with timing metrics, word-timing highlight during
 playback, voice cloning (record 5–8 s, download the ~49 MB encoder,
@@ -167,7 +170,10 @@ the same:
 final tts = await NeuTts.openWeb(
   backboneUrl: 'https://…/neutts-backbone-q8_0.gguf',
   decoderUrl: 'https://…/neutts-decoder-q8_0.gguf',
-  onProgress: (fraction, label) { /* download progress */ },
+  onProgress: (fraction, label) {
+    // fraction is the 0..1 progress of the single file named by
+    // label ('engine' | 'backbone' | 'decoder'), never an aggregate
+  },
 );
 await tts.voiceOpenWeb(
   name: 'wei',
@@ -182,6 +188,12 @@ final pcm = await tts.synthesizeAsync('你好，我是 V仔。',
 
 - **First visit downloads ~80 MB** (model) plus the WASM engine; both are
   stored in the browser Cache API, so later visits start from cache.
+  Downloads are whole-file with one automatic retry (the Cache API has
+  no partial state, so web cannot byte-range resume); a response is
+  cached only after its full body matches Content-Length, and a corrupt
+  cache entry is evicted and re-fetched instead of bricking later
+  visits. `NeuTts.cacheWebFile(url, onProgress: …)` pre-downloads a
+  file (e.g. the cloning encoder) into the cache.
   The text front-end data (including Chinese) is embedded in the WASM
   module. Japanese is not in the web build (107 MB dictionary).
 - **Multi-threading needs cross-origin isolation.** Serve the page with

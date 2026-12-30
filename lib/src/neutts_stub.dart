@@ -36,7 +36,11 @@ class NeuTts {
           String? voiceUrl,
           Uint8List? voiceBytes,
           required String transcript,
-          required String language}) =>
+          required String language,
+          NeuTtsDownloadProgress? onProgress}) =>
+      throw UnsupportedError('unsupported platform');
+  static Future<void> cacheWebFile(String url,
+          {NeuTtsDownloadProgress? onProgress}) =>
       throw UnsupportedError('unsupported platform');
   Float32List synthesize(String text,
           {required String voice, required String language, int seed = 0}) =>

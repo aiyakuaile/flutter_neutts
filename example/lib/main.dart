@@ -1,11 +1,12 @@
 // Full-featured example for flutter_neutts.
 //
-// Clone the repo, run `flutter run` in example/, tap "Download model"
-// (about 80 MB from a community mirror, SHA256-verified), then synthesize.
-// Everything the plugin can do is exercised here: model download/check,
-// voice selection, whole-utterance synthesis, streaming synthesis,
-// voice cloning from a recording, word-timing highlight, language
-// support query, library version, stop/interrupt.
+// Two pages sharing one download state: the home page is the demo
+// (voice/text/synthesize/clone/status) and the Downloads page lists
+// every file (model, voices, cloning encoder, web engine) with its
+// own description, size, progress and download/retry button. Clone
+// the repo, run `flutter run` in example/, download the model on the
+// Downloads page (about 80 MB, resumable, SHA256-verified), then
+// synthesize on the home page.
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -37,11 +38,22 @@ class _HomePageState extends State<HomePage> {
   final _files = ExampleFiles();
   final Set<String> _openVoices = {};
   bool _modelReady = false;
-  bool _downloading = false;
+  bool _downloadingAll = false;
+  int _tab = 0; // 0 = demo home, 1 = downloads
 
   // Per-file download state, keyed by localName (web engine: 'engine').
+  // This map is the single source of truth shared by both pages: the
+  // demo page only reads it (guidance banners), the Downloads page
+  // renders and drives it, so progress is never duplicated or lost
+  // when switching pages.
   final Map<String, _FileDl> _fileDl = {};
   _FileDl _dl(String key) => _fileDl.putIfAbsent(key, _FileDl.new);
+
+  // In-flight row downloads, so "download all", a row button and
+  // synthesis needing the same file join one transfer.
+  final Map<String, Future<bool>> _dlFutures = {};
+  Future<NeuTts>? _openWebFuture;
+  Future<void> _checkChain = Future.value();
 
   NeuTts? _tts;
   String _libVersion = '(not loaded)';
@@ -95,8 +107,12 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _init() async {
-    await _files.init();
-    await _checkModel();
+    try {
+      await _files.init();
+    } catch (e) {
+      _status = 'init failed: $e';
+    }
+    await _checkModel(verifyAll: true);
     if (!kIsWeb) {
       try {
         _libVersion = NeuTts.version;
@@ -107,62 +123,127 @@ class _HomePageState extends State<HomePage> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _checkModel() async {
-    if (kIsWeb) {
-      _status =
-          _modelReady ? 'model ready (browser cache)' : 'model not downloaded';
-    } else {
-      _modelReady = await _files.checkModel();
-      _status = _modelReady ? 'model ready' : 'model not downloaded';
-      for (final f in [..._files.allFiles, encoderFile]) {
-        final d = _dl(f.localName);
-        if (d.status != _DlStatus.downloading) {
-          d.status =
-              await _files.checkFile(f) ? _DlStatus.done : _DlStatus.missing;
-          if (d.status == _DlStatus.done) d.progress = 1;
+  /// Refreshes row states from disk (native). Serialized so overlapping
+  /// calls cannot race, and it never overwrites a downloading/failed
+  /// row: a failure (with its error and retry button) stays visible
+  /// until the user retries or the file verifies. Only missing rows
+  /// are re-hashed unless [verifyAll] (startup), so finishing one
+  /// download does not re-hash 80 MB or disturb other rows.
+  Future<void> _checkModel({bool verifyAll = false}) {
+    _checkChain = _checkChain.catchError((_) {}).then((_) async {
+      if (kIsWeb) {
+        _status = _modelReady
+            ? 'model ready (browser cache)'
+            : 'model not downloaded — see Downloads page';
+      } else {
+        for (final f in [..._files.allFiles, encoderFile]) {
+          final d = _dl(f.localName);
+          if (d.status == _DlStatus.downloading ||
+              d.status == _DlStatus.failed) {
+            continue;
+          }
+          if (d.status == _DlStatus.done && !verifyAll) continue;
+          final ok = await _files.checkFile(f);
+          d.status = ok ? _DlStatus.done : _DlStatus.missing;
+          d.progress = ok ? 1 : 0;
+          d.note = null;
+          if (ok) d.error = null;
         }
+        _modelReady =
+            modelFiles.every((f) => _dl(f.localName).status == _DlStatus.done);
+        _status = _modelReady
+            ? 'model ready'
+            : 'model not downloaded — see Downloads page';
       }
-    }
-    if (mounted) setState(() {});
+      if (mounted) setState(() {});
+    });
+    return _checkChain;
   }
 
-  /// Downloads a single file (native) with its own row progress.
-  Future<void> _downloadOne(RemoteFile f, {String? stateKey}) async {
-    final d = _dl(stateKey ?? f.localName);
-    if (d.status == _DlStatus.downloading) return;
-    setState(() {
-      d.status = _DlStatus.downloading;
-      d.progress = 0;
-      d.error = null;
-    });
-    try {
-      if (kIsWeb) {
-        await _downloadOneWeb(f);
-      } else {
-        await _files.downloadOne(f, (progress) {
-          if (mounted) setState(() => d.progress = progress);
-        });
-      }
+  /// Feeds one file's progress into its row. Display progress is a
+  /// high-water mark while downloading: a source switch or a
+  /// restart-from-zero never moves the bar backwards (the note says
+  /// what is happening instead), and UI updates are throttled so a
+  /// chunk-per-setState rebuild cannot make the page jitter.
+  void _report(String key, DlProgress p) {
+    final d = _dl(key);
+    final fraction = p.fraction.clamp(0.0, 1.0);
+    final noteChanged = p.note != null && p.note != d.note;
+    if (p.note != null) d.note = p.note;
+    final advanced = fraction > d.progress;
+    if (advanced) d.progress = fraction;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final due = now - d.lastUiMs >= 120;
+    if ((advanced && (due || fraction >= 1)) || noteChanged) {
+      d.lastUiMs = now;
+      if (mounted) setState(() {});
+    }
+  }
+
+  /// Downloads a single file with its own row progress. Returns true
+  /// when the file is verified in place. Concurrent calls for the
+  /// same row join the in-flight transfer instead of starting another.
+  Future<bool> _downloadOne(RemoteFile f, {String? stateKey}) {
+    final key = stateKey ?? f.localName;
+    final inFlight = _dlFutures[key];
+    if (inFlight != null) return inFlight;
+    final d = _dl(key);
+    if (d.status == _DlStatus.done) return Future.value(true);
+    final future = () async {
       setState(() {
+        d.status = _DlStatus.downloading;
+        d.error = null;
+        // Keep d.progress: a retry resumes from the ".part" prefix,
+        // and the bar holds its high-water mark until real progress
+        // passes it.
+        d.note = '准备下载…';
+      });
+      try {
+        if (kIsWeb) {
+          await _downloadOneWeb(f, key);
+        } else {
+          await _files.downloadOne(f, (p) => _report(key, p));
+        }
         d.status = _DlStatus.done;
         d.progress = 1;
-      });
-    } catch (e) {
-      setState(() {
+        d.note = null;
+        d.error = null;
+        if (mounted) setState(() {});
+        return true;
+      } catch (e) {
         d.status = _DlStatus.failed;
+        d.note = null;
         d.error = _downloadErrorHint(e);
-      });
-    }
-    await _checkModel();
+        if (mounted) setState(() {});
+        return false;
+      } finally {
+        _dlFutures.remove(key);
+        await _checkModel();
+      }
+    }();
+    _dlFutures[key] = future;
+    return future;
   }
 
-  /// Web: backbone/decoder/engine come through openWeb (progress labels
-  /// map onto their rows); a voice downloads via voiceOpenWeb; the
-  /// encoder downloads during cloning (createVoiceWeb).
-  Future<void> _downloadOneWeb(RemoteFile f) async {
+  /// Web: backbone/decoder/engine come through openWeb (each label's
+  /// fraction is that file's own progress); a voice downloads via
+  /// voiceOpenWeb; the encoder pre-downloads into the Cache API so
+  /// cloning later needs no wait. Web has no byte-range resume (the
+  /// Cache API keeps no partial state): a failed file retries whole,
+  /// and its row note says so while the bar holds its high-water mark.
+  Future<void> _downloadOneWeb(RemoteFile f, String key) async {
     if (f.localName == encoderFile.localName) {
-      throw Exception(
-          'on web the encoder downloads during Clone voice (Cache API)');
+      void progress(double fraction, String label) =>
+          _report(key, DlProgress(fraction, '下载中（浏览器缓存）…'));
+      try {
+        await NeuTts.cacheWebFile(modelScopeUrl(encoderFile)!,
+            onProgress: progress);
+      } catch (_) {
+        _report(key, const DlProgress(0, 'ModelScope 失败，换 huggingface.co 重试…'));
+        await NeuTts.cacheWebFile(_webMirrorUrl(encoderFile.remotePath),
+            onProgress: progress);
+      }
+      return;
     }
     final voice = voiceDefs.where((v) => 'voices/${v.name}.mtv' == f.localName);
     if (voice.isNotEmpty) {
@@ -171,27 +252,32 @@ class _HomePageState extends State<HomePage> {
       return;
     }
     await _openWeb();
-    _modelReady = true;
   }
 
   Future<void> _downloadAll() async {
-    if (_downloading) return;
-    setState(() => _downloading = true);
+    if (_downloadingAll) return;
+    setState(() => _downloadingAll = true);
+    // Required model files first, then the selected voice; other
+    // voices and the encoder stay on-demand on the Downloads page.
+    final files = [
+      if (kIsWeb) RemoteFile(modelFiles[0].remotePath, 'engine', '', 20242246),
+      ...modelFiles,
+      RemoteFile('voices/${_voice.name}.mtv', 'voices/${_voice.name}.mtv',
+          _voice.sha256, _voice.bytes),
+    ];
+    final failed = <String>[];
     try {
-      // Required model files first, then the selected voice; other
-      // voices stay on-demand. Encoder lives in the cloning section.
-      for (final f in [
-        ...modelFiles,
-        RemoteFile('voices/${_voice.name}.mtv', 'voices/${_voice.name}.mtv',
-            _voice.sha256, _voice.bytes),
-      ]) {
-        if (_dl(f.localName).status != _DlStatus.done) {
-          await _downloadOne(f);
-        }
+      for (final f in files) {
+        final ok = await _downloadOne(f,
+            stateKey: f.localName == 'engine' ? 'engine' : null);
+        if (!ok) failed.add(f.localName);
       }
-      _status = 'download complete, SHA256 verified';
+      _status = failed.isEmpty
+          ? 'download complete, SHA256 verified'
+          : 'download incomplete: ${failed.join(', ')} failed — '
+              'see the row error and retry';
     } finally {
-      _downloading = false;
+      _downloadingAll = false;
       await _checkModel();
       if (mounted) setState(() {});
     }
@@ -203,8 +289,9 @@ class _HomePageState extends State<HomePage> {
     final msg = '$e';
     if (kIsWeb && (msg.contains('Failed to fetch') || msg.contains('CORS'))) {
       return '$msg\nLikely a CORS block or network failure: the download '
-          'host must send Access-Control-Allow-Origin (hf-mirror does '
-          'not; huggingface.co does). Check your network/proxy and retry.';
+          'host must send Access-Control-Allow-Origin (hf-mirror and '
+          'ModelScope do not; huggingface.co and GitHub Pages do). '
+          'Check your network/proxy and retry.';
     }
     return msg;
   }
@@ -214,48 +301,76 @@ class _HomePageState extends State<HomePage> {
   String _webMirrorUrl(String remotePath) =>
       '${webMirrorHosts.first}/$mirrorRepo/resolve/main/$remotePath';
 
-  /// Web: download engine + model (Cache API), open all voices.
+  /// Web: download engine + model (Cache API) and open the model.
   /// Model GGUFs try ModelScope first (fast in mainland China), then
-  /// huggingface.co; voices only exist on the HF mirror.
-  Future<NeuTts> _openWeb() async {
-    if (_tts != null) return _tts!;
+  /// huggingface.co; voices only exist on the HF mirror. Concurrent
+  /// callers share one open; row progress is per file and monotonic.
+  Future<NeuTts> _openWeb() {
+    if (_tts != null) return Future.value(_tts!);
+    return _openWebFuture ??= _openWebOnce().whenComplete(() {
+      _openWebFuture = null;
+    });
+  }
+
+  Future<NeuTts> _openWebOnce() async {
     void progress(double fraction, String label) {
       final key = switch (label) {
         'backbone' => modelFiles[0].localName,
         'decoder' => modelFiles[1].localName,
         _ => 'engine',
       };
-      if (mounted) {
-        setState(() {
-          final d = _dl(key);
-          d.status = _DlStatus.downloading;
-          d.progress = fraction.clamp(0.0, 1.0);
-        });
-      }
+      final d = _dl(key);
+      if (d.status != _DlStatus.done) d.status = _DlStatus.downloading;
+      _report(key, DlProgress(fraction, '下载中（浏览器缓存）…'));
     }
 
     NeuTts tts;
     try {
-      tts = await NeuTts.openWeb(
-        backboneUrl: modelScopeUrl(modelFiles[0]),
-        decoderUrl: modelScopeUrl(modelFiles[1]),
-        onProgress: progress,
-      );
-    } catch (_) {
-      tts = await NeuTts.openWeb(
-        backboneUrl: _webMirrorUrl(modelFiles[0].remotePath),
-        decoderUrl: _webMirrorUrl(modelFiles[1].remotePath),
-        onProgress: progress,
-      );
+      try {
+        tts = await NeuTts.openWeb(
+          backboneUrl: modelScopeUrl(modelFiles[0]),
+          decoderUrl: modelScopeUrl(modelFiles[1]),
+          onProgress: progress,
+        );
+      } catch (_) {
+        // ModelScope sends no CORS headers for large files in some
+        // regions; fall back to huggingface.co (engine is cached by
+        // now, so only the model files re-download, whole-file).
+        for (final f in modelFiles) {
+          if (_dl(f.localName).status != _DlStatus.done) {
+            _report(f.localName,
+                const DlProgress(0, 'ModelScope 失败，换 huggingface.co 重试…'));
+          }
+        }
+        tts = await NeuTts.openWeb(
+          backboneUrl: _webMirrorUrl(modelFiles[0].remotePath),
+          decoderUrl: _webMirrorUrl(modelFiles[1].remotePath),
+          onProgress: progress,
+        );
+      }
+    } catch (e) {
+      for (final key in ['engine', ...modelFiles.map((f) => f.localName)]) {
+        final d = _dl(key);
+        if (d.status == _DlStatus.downloading) {
+          d.status = _DlStatus.failed;
+          d.note = null;
+          d.error = _downloadErrorHint(e);
+        }
+      }
+      if (mounted) setState(() {});
+      rethrow;
     }
-    for (final f in [...modelFiles]) {
-      _dl(f.localName).status = _DlStatus.done;
-      _dl(f.localName).progress = 1;
+    for (final key in ['engine', ...modelFiles.map((f) => f.localName)]) {
+      final d = _dl(key);
+      d.status = _DlStatus.done;
+      d.progress = 1;
+      d.note = null;
+      d.error = null;
     }
-    _dl('engine').status = _DlStatus.done;
-    _dl('engine').progress = 1;
+    _modelReady = true;
     _libVersion =
         'WASM engine (${tts.threaded ? 'multi-threaded' : 'single-threaded, no COOP/COEP'})';
+    if (mounted) setState(() {});
     return _tts = tts;
   }
 
@@ -264,40 +379,62 @@ class _HomePageState extends State<HomePage> {
     return _tts ??= await _files.openTts();
   }
 
+  /// Ensures the voice file is downloaded (native) and opened in
+  /// [tts]. Downloading goes through the shared row state, so the
+  /// Downloads page shows the same progress and a row download already
+  /// in flight is joined, not duplicated.
   Future<void> _ensureVoice(NeuTts tts, VoiceDef voice) async {
     if (_openVoices.contains(voice.name)) return;
-    final f = RemoteFile('voices/${voice.name}.mtv',
-        'voices/${voice.name}.mtv', voice.sha256, voice.bytes);
-    final d = _dl(f.localName);
-    setState(() {
-      d.status = _DlStatus.downloading;
-      d.progress = 0;
-    });
-    try {
-      if (kIsWeb) {
+    final f = RemoteFile('voices/${voice.name}.mtv', 'voices/${voice.name}.mtv',
+        voice.sha256, voice.bytes);
+    if (kIsWeb) {
+      final d = _dl(f.localName);
+      if (d.status != _DlStatus.done) {
+        setState(() {
+          d.status = _DlStatus.downloading;
+          d.error = null;
+          d.note = '下载音色中…';
+        });
+      }
+      try {
         await tts.voiceOpenWeb(
           name: voice.name,
           voiceUrl: _webMirrorUrl(f.remotePath),
           transcript: voice.transcript,
           language: voice.language,
+          onProgress: (fraction, label) =>
+              _report(f.localName, DlProgress(fraction, '下载音色中…')),
         );
-      } else {
-        await _files.downloadOne(f, (progress) {
-          if (mounted) setState(() => d.progress = progress);
+      } catch (e) {
+        setState(() {
+          d.status = _DlStatus.failed;
+          d.note = null;
+          d.error = _downloadErrorHint(e);
         });
-        await _files.openVoice(tts, voice);
+        rethrow;
       }
-      _openVoices.add(voice.name);
       setState(() {
         d.status = _DlStatus.done;
         d.progress = 1;
+        d.note = null;
       });
-    } catch (e) {
-      setState(() {
-        d.status = _DlStatus.failed;
-        d.error = _downloadErrorHint(e);
-      });
-      rethrow;
+    } else {
+      if (!await _downloadOne(f)) {
+        throw Exception('音色 ${voice.name} 下载失败，见下载页该行错误');
+      }
+      await _files.openVoice(tts, voice);
+    }
+    _openVoices.add(voice.name);
+  }
+
+  /// Native whole-utterance synthesis runs on a worker isolate that
+  /// opens the voice file itself; it only needs the file present.
+  Future<void> _ensureVoiceFile(VoiceDef voice) async {
+    if (kIsWeb) return;
+    final f = RemoteFile('voices/${voice.name}.mtv', 'voices/${voice.name}.mtv',
+        voice.sha256, voice.bytes);
+    if (!await _downloadOne(f)) {
+      throw Exception('音色 ${voice.name} 下载失败，见下载页该行错误');
     }
   }
 
@@ -333,6 +470,7 @@ class _HomePageState extends State<HomePage> {
         pcm = await tts.synthesizeAsync(_textController.text,
             voice: _voice.name, language: _language);
       } else {
+        await _ensureVoiceFile(_voice);
         pcm = await _files.synthWhole(_voice, _language, _textController.text);
       }
       sw.stop();
@@ -548,14 +686,14 @@ class _HomePageState extends State<HomePage> {
               transcript: _cloneTextController.text,
               language: _language,
               onProgress: (fraction, label) {
+                final d = _dl(encoderFile.localName);
+                if (d.status != _DlStatus.done) {
+                  d.status = _DlStatus.downloading;
+                }
+                _report(encoderFile.localName, DlProgress(fraction, '下载编码器中…'));
                 if (mounted) {
-                  setState(() {
-                    final d = _dl(encoderFile.localName);
-                    d.status = _DlStatus.downloading;
-                    d.progress = fraction.clamp(0.0, 1.0);
-                    _cloneStatus =
-                        'downloading $label ${(fraction * 100).toStringAsFixed(0)}%';
-                  });
+                  setState(() => _cloneStatus =
+                      'downloading $label ${(fraction * 100).toStringAsFixed(0)}%');
                 }
               },
             );
@@ -570,19 +708,9 @@ class _HomePageState extends State<HomePage> {
         _dl(encoderFile.localName).progress = 1;
         _openVoices.add('cloned');
       } else {
-        await _files.downloadEncoder((progress, label) {
-          if (mounted) {
-            setState(() {
-              final d = _dl(encoderFile.localName);
-              d.status = _DlStatus.downloading;
-              d.progress = (progress ?? 0).clamp(0.0, 1.0);
-              _cloneStatus =
-                  'downloading $label ${((progress ?? 0) * 100).toStringAsFixed(0)}%';
-            });
-          }
-        });
-        _dl(encoderFile.localName).status = _DlStatus.done;
-        _dl(encoderFile.localName).progress = 1;
+        if (!await _downloadOne(encoderFile)) {
+          throw Exception('编码器下载失败，见下载页该行错误');
+        }
         if (mounted) setState(() => _cloneStatus = 'cloning...');
         warnings = await _files.cloneVoice(
           samples: samples,
@@ -682,205 +810,302 @@ class _HomePageState extends State<HomePage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('flutter_neutts example')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          _section('Downloads (per file)', [
-            const Text('Each file downloads separately with its own '
-                'progress. The two model files are required for '
-                'synthesis; voices download on demand (only the one '
-                'you use); the cloning encoder is in Voice cloning.'),
-            const SizedBox(height: 8),
-            if (kIsWeb)
-              _fileRow(
-                keyName: 'engine',
-                title: 'WASM engine (neutts-web)',
-                desc: 'Web 编译库，浏览器运行时下载并缓存',
-                bytes: 20242246,
-                file: modelFiles[0],
-                stateKey: 'engine',
-              ),
-            _fileRow(
-              keyName: modelFiles[0].localName,
-              title: modelFiles[0].localName,
-              desc: '主干模型 backbone（必需，合成前提）',
-              bytes: modelFiles[0].bytes,
-              file: modelFiles[0],
-            ),
-            _fileRow(
-              keyName: modelFiles[1].localName,
-              title: modelFiles[1].localName,
-              desc: '解码模型 decoder（必需，合成前提）',
-              bytes: modelFiles[1].bytes,
-              file: modelFiles[1],
-            ),
-            for (final v in voiceDefs)
-              _fileRow(
-                keyName: 'voices/${v.name}.mtv',
-                title: 'voices/${v.name}.mtv',
-                desc: '音色 ${v.name}（${v.language}，按需下载）',
-                bytes: v.bytes,
-                file: RemoteFile('voices/${v.name}.mtv',
-                    'voices/${v.name}.mtv', v.sha256, v.bytes),
-              ),
-            const SizedBox(height: 8),
-            FilledButton.icon(
-              onPressed: _downloading ? null : _downloadAll,
+      appBar: AppBar(
+        title: Text(_tab == 0 ? 'flutter_neutts example' : 'Downloads 下载'),
+        actions: [
+          if (_tab == 0)
+            IconButton(
               icon: const Icon(Icons.download),
-              label: const Text(
-                  'Download required model + selected voice'),
+              tooltip: '去下载页',
+              onPressed: () => setState(() => _tab = 1),
             ),
-          ]),
-          _section('Voice & language', [
-            Row(children: [
-              const Text('Voice: '),
-              DropdownButton<VoiceDef>(
-                value: _voice,
-                items: [
-                  for (final v in voiceDefs)
-                    DropdownMenuItem(
-                        value: v, child: Text('${v.name} (${v.language})')),
-                ],
-                onChanged: (v) {
-                  if (v == null) return;
-                  setState(() {
-                    _voice = v;
-                    _language = v.language;
-                  });
-                },
-              ),
-              const SizedBox(width: 24),
-              const Text('Text language: '),
-              DropdownButton<String>(
-                value: _language,
-                items: [
-                  for (final lang in languageCodes)
-                    DropdownMenuItem(value: lang, child: Text(lang)),
-                ],
-                onChanged: (v) {
-                  if (v != null) setState(() => _language = v);
-                },
-              ),
-            ]),
-          ]),
-          _section('Text', [
-            TextField(
-              controller: _textController,
-              maxLines: 3,
-              decoration: const InputDecoration(
-                border: OutlineInputBorder(),
-                hintText: 'Type something to speak (max ~30 s per call)',
-              ),
-            ),
-          ]),
-          _section('Synthesize', [
-            Wrap(spacing: 8, runSpacing: 8, children: [
-              FilledButton.icon(
-                onPressed: (_busy || !_modelReady) ? null : _speakWhole,
-                icon: const Icon(Icons.play_arrow),
-                label: const Text('Whole utterance'),
-              ),
-              FilledButton.icon(
-                onPressed: (_busy || !_modelReady) ? null : _speakStream,
-                icon: const Icon(Icons.stream),
-                label: const Text('Streaming'),
-              ),
-              FilledButton.icon(
-                onPressed: (_busy || !_modelReady) ? null : _speakWithWords,
-                icon: const Icon(Icons.subtitles),
-                label: const Text('Word timings'),
-              ),
-              OutlinedButton.icon(
-                onPressed: _stop,
-                icon: const Icon(Icons.stop),
-                label: const Text('Stop'),
-              ),
-            ]),
-            if (_metrics.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Text(_metrics),
-            ],
-            if (_words.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              Wrap(spacing: 4, runSpacing: 4, children: [
-                for (var i = 0; i < _words.length; i++)
-                  Chip(
-                    label: Text(
-                        '${_words[i].text} ${_words[i].start.toStringAsFixed(2)}s'),
-                    backgroundColor: i == _highlightWord
-                        ? Theme.of(context).colorScheme.primaryContainer
-                        : null,
-                    visualDensity: VisualDensity.compact,
-                  ),
-              ]),
-            ],
-          ]),
-          _section('Voice cloning', [
-            const Text('Record yourself reading the sentence (5-8 s, '
-                'quiet room), then clone. Only clone a voice you have '
-                'the right to use. First clone downloads the ~49 MB '
-                'voice encoder.'),
-            const SizedBox(height: 8),
-            TextField(
-              controller: _cloneTextController,
-              maxLines: 2,
-              decoration: const InputDecoration(
-                border: OutlineInputBorder(),
-                labelText: 'Sentence to read (exact transcript)',
-              ),
-            ),
-            const SizedBox(height: 8),
-            _fileRow(
-              keyName: encoderFile.localName,
-              title: encoderFile.localName,
-              desc: '克隆编码器 encoder（仅克隆时需要，单独下载）',
-              bytes: encoderFile.bytes,
-              file: encoderFile,
-            ),
-            const SizedBox(height: 8),
-            Wrap(spacing: 8, runSpacing: 8, children: [
-              FilledButton.icon(
-                onPressed: _busy ? null : _toggleRecord,
-                icon: Icon(_recording ? Icons.stop_circle : Icons.mic),
-                label: Text(_recording
-                    ? 'Stop recording (${_recordSeconds}s)'
-                    : 'Record'),
-              ),
-              FilledButton.icon(
-                onPressed: (_busy || !_modelReady || _recordedSamples == null)
-                    ? null
-                    : _cloneVoice,
-                icon: const Icon(Icons.record_voice_over),
-                label: const Text('Clone voice'),
-              ),
-              FilledButton.icon(
-                onPressed: (_busy || !_clonedReady) ? null : _speakCloned,
-                icon: const Icon(Icons.play_arrow),
-                label: const Text('Speak in cloned voice'),
-              ),
-            ]),
-            const SizedBox(height: 8),
-            Text(_cloneStatus),
-          ]),
-          _section('Status', [
-            Text('State: $_status'),
-            const SizedBox(height: 4),
-            Text('Native library version: $_libVersion'),
-            const SizedBox(height: 4),
-            Row(children: [
-              Expanded(
-                  child: Text(_langSupport.isEmpty
-                      ? 'Language support: (not queried)'
-                      : 'Language support: $_langSupport')),
-              TextButton(
-                onPressed: _modelReady ? _refreshLangSupport : null,
-                child: const Text('Query'),
-              ),
-            ]),
-          ]),
         ],
       ),
+      // IndexedStack keeps both pages' scroll/state alive; download
+      // state itself lives in _fileDl above both pages.
+      body: IndexedStack(
+        index: _tab,
+        children: [_demoPage(context), _downloadsPage(context)],
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _tab,
+        onDestinationSelected: (i) => setState(() => _tab = i),
+        destinations: const [
+          NavigationDestination(
+              icon: Icon(Icons.play_circle_outline), label: '演示'),
+          NavigationDestination(icon: Icon(Icons.download), label: '下载'),
+        ],
+      ),
+    );
+  }
+
+  /// Downloads page: every file with its own description, size,
+  /// status, progress bar and download/retry button.
+  Widget _downloadsPage(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        _section('文件下载（逐个）', [
+          const Text('每个文件单独下载、单独显示进度。两个模型文件是合成'
+              '必需；音色按需下载（只下用到的）；克隆编码器仅克隆时需要。'
+              '原生端支持断点续传与自动换源，下载后 SHA256 校验通过才算完成；'
+              'Web 端整文件下载到浏览器缓存，失败自动换源重试。'),
+          const SizedBox(height: 12),
+          if (kIsWeb)
+            _fileRow(
+              keyName: 'engine',
+              title: 'WASM engine (neutts-web)',
+              desc: 'Web 引擎（.mjs + .wasm），浏览器运行时下载并缓存',
+              bytes: 20242246,
+              file: modelFiles[0],
+              stateKey: 'engine',
+            ),
+          _fileRow(
+            keyName: modelFiles[0].localName,
+            title: modelFiles[0].localName,
+            desc: '主干模型 backbone（必需，合成前提）',
+            bytes: modelFiles[0].bytes,
+            file: modelFiles[0],
+          ),
+          _fileRow(
+            keyName: modelFiles[1].localName,
+            title: modelFiles[1].localName,
+            desc: '解码模型 decoder（必需，合成前提）',
+            bytes: modelFiles[1].bytes,
+            file: modelFiles[1],
+          ),
+          for (final v in voiceDefs)
+            _fileRow(
+              keyName: 'voices/${v.name}.mtv',
+              title: 'voices/${v.name}.mtv',
+              desc: '音色 ${v.name}（${v.language}，按需下载）',
+              bytes: v.bytes,
+              file: RemoteFile('voices/${v.name}.mtv', 'voices/${v.name}.mtv',
+                  v.sha256, v.bytes),
+            ),
+          _fileRow(
+            keyName: encoderFile.localName,
+            title: encoderFile.localName,
+            desc: '克隆编码器 encoder（仅克隆时需要，单独下载）',
+            bytes: encoderFile.bytes,
+            file: encoderFile,
+          ),
+          const SizedBox(height: 8),
+          FilledButton.icon(
+            onPressed: _downloadingAll ? null : _downloadAll,
+            icon: const Icon(Icons.download),
+            label: const Text('全部下载（必需模型 + 当前音色）'),
+          ),
+        ]),
+      ],
+    );
+  }
+
+  /// Guidance banner on the demo page when a needed file is not
+  /// downloaded yet, or is downloading: short status here, details
+  /// and controls on the Downloads page.
+  Widget _downloadGuidance(BuildContext context) {
+    final voiceKey = 'voices/${_voice.name}.mtv';
+    final voiceDl = _dl(voiceKey);
+    final encoderDl = _dl(encoderFile.localName);
+    final rows = <Widget>[];
+    if (!_modelReady) {
+      final anyDownloading = modelFiles
+          .any((f) => _dl(f.localName).status == _DlStatus.downloading);
+      rows.add(_guidanceRow(
+        context,
+        anyDownloading ? '模型下载中…进度见下载页' : '模型未下载，合成前请先到下载页下载必需模型',
+      ));
+    } else if (voiceDl.status == _DlStatus.downloading) {
+      rows.add(_guidanceRow(context,
+          '音色 ${_voice.name} 下载中 ${(voiceDl.progress * 100).toStringAsFixed(0)}%，详情见下载页'));
+    } else if (voiceDl.status != _DlStatus.done && !kIsWeb) {
+      rows.add(
+          _guidanceRow(context, '音色 ${_voice.name} 未下载，合成时会自动下载，也可先去下载页下'));
+    }
+    if (encoderDl.status == _DlStatus.downloading) {
+      rows.add(_guidanceRow(context,
+          '克隆编码器下载中 ${(encoderDl.progress * 100).toStringAsFixed(0)}%，详情见下载页'));
+    }
+    if (rows.isEmpty) return const SizedBox.shrink();
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      color: Theme.of(context).colorScheme.secondaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(children: rows),
+      ),
+    );
+  }
+
+  Widget _guidanceRow(BuildContext context, String text) {
+    return Row(children: [
+      const Icon(Icons.info_outline, size: 20),
+      const SizedBox(width: 8),
+      Expanded(child: Text(text)),
+      TextButton(
+        onPressed: () => setState(() => _tab = 1),
+        child: const Text('去下载页'),
+      ),
+    ]);
+  }
+
+  /// Demo home page: voice, text, synthesis, cloning, status. It
+  /// only reads download state (guidance above); downloading itself
+  /// is driven from the Downloads page or auto-triggered for the
+  /// selected voice/encoder, reporting into the same shared state.
+  Widget _demoPage(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        _downloadGuidance(context),
+        _section('Voice & language', [
+          Row(children: [
+            const Text('Voice: '),
+            DropdownButton<VoiceDef>(
+              value: _voice,
+              items: [
+                for (final v in voiceDefs)
+                  DropdownMenuItem(
+                      value: v, child: Text('${v.name} (${v.language})')),
+              ],
+              onChanged: (v) {
+                if (v == null) return;
+                setState(() {
+                  _voice = v;
+                  _language = v.language;
+                });
+              },
+            ),
+            const SizedBox(width: 24),
+            const Text('Text language: '),
+            DropdownButton<String>(
+              value: _language,
+              items: [
+                for (final lang in languageCodes)
+                  DropdownMenuItem(value: lang, child: Text(lang)),
+              ],
+              onChanged: (v) {
+                if (v != null) setState(() => _language = v);
+              },
+            ),
+          ]),
+        ]),
+        _section('Text', [
+          TextField(
+            controller: _textController,
+            maxLines: 3,
+            decoration: const InputDecoration(
+              border: OutlineInputBorder(),
+              hintText: 'Type something to speak (max ~30 s per call)',
+            ),
+          ),
+        ]),
+        _section('Synthesize', [
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            FilledButton.icon(
+              onPressed: (_busy || !_modelReady) ? null : _speakWhole,
+              icon: const Icon(Icons.play_arrow),
+              label: const Text('Whole utterance'),
+            ),
+            FilledButton.icon(
+              onPressed: (_busy || !_modelReady) ? null : _speakStream,
+              icon: const Icon(Icons.stream),
+              label: const Text('Streaming'),
+            ),
+            FilledButton.icon(
+              onPressed: (_busy || !_modelReady) ? null : _speakWithWords,
+              icon: const Icon(Icons.subtitles),
+              label: const Text('Word timings'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _stop,
+              icon: const Icon(Icons.stop),
+              label: const Text('Stop'),
+            ),
+          ]),
+          if (_metrics.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(_metrics),
+          ],
+          if (_words.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Wrap(spacing: 4, runSpacing: 4, children: [
+              for (var i = 0; i < _words.length; i++)
+                Chip(
+                  label: Text(
+                      '${_words[i].text} ${_words[i].start.toStringAsFixed(2)}s'),
+                  backgroundColor: i == _highlightWord
+                      ? Theme.of(context).colorScheme.primaryContainer
+                      : null,
+                  visualDensity: VisualDensity.compact,
+                ),
+            ]),
+          ],
+        ]),
+        _section('Voice cloning', [
+          const Text('Record yourself reading the sentence (5-8 s, '
+              'quiet room), then clone. Only clone a voice you have '
+              'the right to use. First clone downloads the ~49 MB '
+              'voice encoder.'),
+          const SizedBox(height: 8),
+          TextField(
+            controller: _cloneTextController,
+            maxLines: 2,
+            decoration: const InputDecoration(
+              border: OutlineInputBorder(),
+              labelText: 'Sentence to read (exact transcript)',
+            ),
+          ),
+          const SizedBox(height: 8),
+          if (_dl(encoderFile.localName).status != _DlStatus.done)
+            _guidanceRow(
+                context,
+                _dl(encoderFile.localName).status == _DlStatus.downloading
+                    ? '克隆编码器下载中，进度见下载页'
+                    : '克隆编码器未下载（约 49 MB），克隆时自动下载，也可先去下载页下'),
+          const SizedBox(height: 8),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            FilledButton.icon(
+              onPressed: _busy ? null : _toggleRecord,
+              icon: Icon(_recording ? Icons.stop_circle : Icons.mic),
+              label: Text(_recording
+                  ? 'Stop recording (${_recordSeconds}s)'
+                  : 'Record'),
+            ),
+            FilledButton.icon(
+              onPressed: (_busy || !_modelReady || _recordedSamples == null)
+                  ? null
+                  : _cloneVoice,
+              icon: const Icon(Icons.record_voice_over),
+              label: const Text('Clone voice'),
+            ),
+            FilledButton.icon(
+              onPressed: (_busy || !_clonedReady) ? null : _speakCloned,
+              icon: const Icon(Icons.play_arrow),
+              label: const Text('Speak in cloned voice'),
+            ),
+          ]),
+          const SizedBox(height: 8),
+          Text(_cloneStatus),
+        ]),
+        _section('Status', [
+          Text('State: $_status'),
+          const SizedBox(height: 4),
+          Text('Native library version: $_libVersion'),
+          const SizedBox(height: 4),
+          Row(children: [
+            Expanded(
+                child: Text(_langSupport.isEmpty
+                    ? 'Language support: (not queried)'
+                    : 'Language support: $_langSupport')),
+            TextButton(
+              onPressed: _modelReady ? _refreshLangSupport : null,
+              child: const Text('Query'),
+            ),
+          ]),
+        ]),
+      ],
     );
   }
 
@@ -904,7 +1129,7 @@ class _HomePageState extends State<HomePage> {
       _DlStatus.missing => '未下载',
       _DlStatus.downloading => '下载中 $pct%',
       _DlStatus.done => '已下载，校验通过',
-      _DlStatus.failed => '下载失败，可重试',
+      _DlStatus.failed => '下载失败，可重试（已下 $pct%）',
     };
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
@@ -929,10 +1154,13 @@ class _HomePageState extends State<HomePage> {
           ]),
           Text(desc, style: Theme.of(context).textTheme.bodySmall),
           if (d.status == _DlStatus.downloading ||
-              d.status == _DlStatus.done) ...[
+              d.status == _DlStatus.done ||
+              (d.status == _DlStatus.failed && d.progress > 0)) ...[
             const SizedBox(height: 4),
             LinearProgressIndicator(value: d.progress.clamp(0.0, 1.0)),
           ],
+          if (d.status == _DlStatus.downloading && d.note != null)
+            Text(d.note!, style: Theme.of(context).textTheme.bodySmall),
           if (d.status == _DlStatus.failed && d.error != null)
             Text(d.error!,
                 style: TextStyle(color: Theme.of(context).colorScheme.error)),
@@ -959,11 +1187,15 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
-
 enum _DlStatus { missing, downloading, done, failed }
 
 class _FileDl {
   _DlStatus status = _DlStatus.missing;
+
+  /// Display progress: high-water mark while downloading, so source
+  /// switches/restarts never move the bar backwards.
   double progress = 0;
+  String? note;
   String? error;
+  int lastUiMs = 0;
 }
