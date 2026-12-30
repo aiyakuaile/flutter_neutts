@@ -241,8 +241,10 @@ jobs:
           # The web loader fetches neutts-web*.mjs/.wasm as individual
           # release assets (a tarball cannot be loaded by a browser).
           web_tar=$(ls flutter_neutts-*-web.tar.gz)
-          tar -xzf "$web_tar" neutts-web.mjs neutts-web.wasm \
-            neutts-web-mt.mjs neutts-web-mt.wasm
+          mkdir -p web-extract
+          tar -xzf "$web_tar" -C web-extract
+          cp web-extract/neutts-web.mjs web-extract/neutts-web.wasm \
+            web-extract/neutts-web-mt.mjs web-extract/neutts-web-mt.wasm .
 
       - name: Checksums
         shell: bash
