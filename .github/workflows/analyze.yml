@@ -14,4 +14,12 @@ jobs:
         with:
           channel: stable
       - run: flutter pub get
-      - run: flutter analyze
+      - name: flutter analyze
+        run: |
+          set +e
+          flutter analyze 2>&1 | tee analyze.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" -ne 0 ]; then
+            while IFS= read -r line; do echo "::error::$line"; done < analyze.log
+          fi
+          exit "$code"
