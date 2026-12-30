@@ -393,8 +393,12 @@ class _HomePageState extends State<HomePage> {
       });
       return;
     }
+    // hasPermission() also triggers the system permission prompt when
+    // the permission has not been decided yet.
     if (!await _recorder.hasPermission()) {
-      setState(() => _cloneStatus = 'microphone permission denied');
+      setState(() => _cloneStatus =
+          'microphone permission denied; enable microphone access for '
+          'this app in system settings, then tap Record again');
       return;
     }
     _recordPcm.clear();

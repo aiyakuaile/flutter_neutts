@@ -129,10 +129,17 @@ progress and SHA256 verification, voice/language selection, whole-utterance
 and streaming synthesis with timing metrics, word-timing highlight during
 playback, voice cloning (record 5–8 s, download the ~49 MB encoder,
 clone, speak in the cloned voice), language-support query, and
-stop/interrupt. Recording needs microphone permission; on native
-platforms add the platform permission entries when you generate the
-example's platform folders (Android `RECORD_AUDIO`, iOS/macOS
-microphone usage description + entitlement).
+stop/interrupt. Platform folders for Android, iOS, macOS, Windows,
+Linux and Web are included, with microphone permission entries already
+declared: Android `RECORD_AUDIO` (+ `INTERNET` for the model download),
+iOS `NSMicrophoneUsageDescription`, macOS usage description plus the
+`com.apple.security.device.audio-input` entitlement (and network client
+entitlement for the model download). Windows and Linux need no manifest
+permission; the `record` package uses the system audio stack there. On
+Web the microphone goes through `getUserMedia`, which requires HTTPS or
+localhost. The app asks for microphone permission when you first tap
+Record; if you denied it, enable microphone access for the app in
+system settings and tap Record again.
 
 ```bash
 cd example
