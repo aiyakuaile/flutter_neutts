@@ -343,7 +343,7 @@ class NeuTts {
     final script = web.document.createElement('script') as web.HTMLScriptElement;
     script.type = 'module';
     script.textContent = '''
-import createNeuTTS from $url;
+import createNeuTTS from "$url";
 window.$key = createNeuTTS;
 window.dispatchEvent(new Event('$key'));
 ''';
