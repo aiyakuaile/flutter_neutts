@@ -17,6 +17,6 @@ Pod::Spec.new do |s|
     sh ../tool/fetch_prebuilt.sh macos Frameworks
   CMD
   s.vendored_frameworks = 'Frameworks/NeuTTS.xcframework'
-  s.dependency 'Flutter'
+  s.dependency 'FlutterMacOS'
   s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }
 end
