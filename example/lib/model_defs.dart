@@ -8,9 +8,14 @@ class RemoteFile {
 }
 
 /// Community ungated mirror (byte-identical to the gated upstream repo).
-/// hf-mirror is tried first for mainland-China networks, official host
-/// is the fallback; swap the order if you are elsewhere.
+/// Native: hf-mirror first for mainland-China networks, official host
+/// as fallback; swap the order if you are elsewhere.
 const mirrorHosts = ['https://hf-mirror.com', 'https://huggingface.co'];
+
+/// Web: official host only. hf-mirror sends no CORS headers (its
+/// redirect has no Access-Control-Allow-Origin), so browsers block the
+/// download; huggingface.co and its CDN do send them.
+const webMirrorHosts = ['https://huggingface.co'];
 const mirrorRepo = 'Kiyowwu/neuvoice-models';
 
 const modelFiles = [

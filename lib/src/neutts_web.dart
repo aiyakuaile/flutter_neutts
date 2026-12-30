@@ -2,7 +2,10 @@
 //
 // The WASM engine (neutts-web.mjs/.wasm, plus a -mt multi-threaded pair)
 // is published as individual assets on this repo's GitHub Releases and
-// loaded at runtime; model files come from caller-supplied URLs or bytes
+// mirrored to GitHub Pages (Release assets send no CORS headers, so
+// browsers cannot fetch them cross-origin; Pages sends
+// Access-Control-Allow-Origin: *). Model files come from caller-supplied
+// URLs or bytes
 // and are cached in the browser Cache API so the ~80 MB download happens
 // once. The text front-end data (neutts-data, incl. Chinese) is embedded
 // in the WASM module at /data, so no separate data download is needed.
@@ -31,8 +34,7 @@ class NeuTts {
   /// ship in v0.2.0; pass `wasmBaseUrl` to self-host them instead.
   static const String webAssetVersion = '0.2.0';
   static const String _defaultWasmBase =
-      'https://github.com/aiyakuaile/flutter_neutts/releases/download/'
-      'v$webAssetVersion/';
+      'https://aiyakuaile.github.io/flutter_neutts/v$webAssetVersion/';
 
   final JSObject _module;
 
@@ -85,7 +87,8 @@ class NeuTts {
   /// Opens a model on web. Backbone/decoder come from URLs (downloaded
   /// once, then served from the Cache API) or raw bytes. [wasmBaseUrl]
   /// points at a folder containing neutts-web.mjs/.wasm and
-  /// neutts-web-mt.mjs/.wasm; defaults to this repo's GitHub Release.
+  /// neutts-web-mt.mjs/.wasm; defaults to this repo's GitHub Pages
+  /// mirror of the Release assets (CORS-enabled).
   static Future<NeuTts> openWeb({
     String? backboneUrl,
     Uint8List? backboneBytes,
@@ -552,7 +555,19 @@ window.dispatchEvent(new Event('$key'));
       onBytes?.call(bytes.length, bytes.length);
       return bytes;
     }
-    final response = await web.window.fetch(url.toJS).toDart;
+    final web.Response response;
+    try {
+      response = await web.window.fetch(url.toJS).toDart;
+    } catch (e) {
+      // Browsers hide the cause: CORS block and network failure both
+      // surface as "TypeError: Failed to fetch".
+      throw NeuTtsException(
+          -1,
+          'fetch failed for $url ($e). If the page is cross-origin, '
+          'the host must send Access-Control-Allow-Origin — GitHub '
+          'Release assets and hf-mirror do not; huggingface.co and '
+          'GitHub Pages do. Otherwise check the network and retry.');
+    }
     if (!response.ok) {
       throw NeuTtsException(-1, 'HTTP ${response.status} fetching $url');
     }

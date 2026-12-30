@@ -1,0 +1,55 @@
+name: Mirror web engine to GitHub Pages
+
+# Release assets send no CORS headers, so browsers cannot fetch the
+# WASM engine from them. This mirrors neutts-web*.mjs/.wasm from a
+# Release to the gh-pages branch (GitHub Pages sends
+# Access-Control-Allow-Origin: *), where the plugin's default
+# wasmBaseUrl points. The release workflow does this automatically for
+# new versions; run this manually to backfill an older release.
+# Pages must be enabled once in Settings > Pages (source: gh-pages).
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (without leading v), e.g. 0.2.0"
+        required: true
+        default: "0.2.0"
+
+permissions:
+  contents: write
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download engine files from the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p engine
+          gh release download "v${{ inputs.version }}" \
+            --repo "${{ github.repository }}" --dir engine \
+            --pattern 'neutts-web*.mjs' --pattern 'neutts-web*.wasm'
+          ls -la engine
+
+      - name: Push to gh-pages under v<version>/
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${{ inputs.version }}"
+          git clone --depth 1 --branch gh-pages \
+            "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" pages \
+            || git init -b gh-pages pages
+          mkdir -p "pages/v${version}"
+          cp engine/neutts-web.mjs engine/neutts-web.wasm \
+             engine/neutts-web-mt.mjs engine/neutts-web-mt.wasm \
+             "pages/v${version}/"
+          cd pages
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Mirror web engine v${version} for CORS-enabled download" || exit 0
+          git remote add origin \
+            "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" 2>/dev/null || true
+          git push origin gh-pages
