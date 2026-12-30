@@ -50,7 +50,8 @@ static inline __m128i neutts_web_cvtps_ph(__m128 f) {
 // engine's fast loops (which round twice via _mm256_fmadd_ps) are
 // checked bit-for-bit against plain loops using std::fma. Making the
 // plain loops round twice as well keeps the fast loops enabled.
-namespace std {
 inline float neutts_web_fma(float a, float b, float c) { return a * b + c; }
+namespace std {
+using ::neutts_web_fma;
 }  // namespace std
 #define fma neutts_web_fma
