@@ -6,9 +6,19 @@ project(flutter_neutts LANGUAGES C)
 # bundles it with the app. Fails loudly on any download/verify error.
 file(READ "${CMAKE_CURRENT_SOURCE_DIR}/../prebuilt_version.txt" _version)
 string(STRIP "${_version}" _version)
-set(_asset "flutter_neutts-${_version}-linux-x64.tar.gz")
+# Pick the prebuilt matching the target architecture.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(ARM64|aarch64|arm64)$")
+  set(_arch "arm64")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64|x64)$")
+  set(_arch "x64")
+else()
+  message(FATAL_ERROR
+    "flutter_neutts: unsupported linux architecture '${CMAKE_SYSTEM_PROCESSOR}' "
+    "(prebuilt libraries exist for x64 and arm64)")
+endif()
+set(_asset "flutter_neutts-${_version}-linux-${_arch}.tar.gz")
 set(_base "https://github.com/aiyakuaile/flutter_neutts/releases/download/v${_version}")
-set(_dir "${CMAKE_CURRENT_BINARY_DIR}/prebuilt")
+set(_dir "${CMAKE_CURRENT_BINARY_DIR}/prebuilt-${_arch}")
 set(_dll "${_dir}/libneutts.so")
 
 if(NOT EXISTS "${_dll}")

@@ -7,8 +7,8 @@ for Flutter, via FFI. Nine languages including Chinese, streaming PCM output,
 ## Architecture
 
 - **Native libraries are prebuilt, never compiled by app builds.**
-  GitHub Actions in this repo builds `libneutts` for Android arm64, iOS,
-  macOS, Windows x64 and Linux x64 from a pinned upstream commit
+  GitHub Actions in this repo builds `libneutts` for every platform and
+  architecture in the table below from a pinned upstream commit
   (`neuphonic/neutts` v2.1.0, `dfd1c3c88297c190f69ca6b7f7b3431373a211fa`)
   and publishes tarballs + `SHA256SUMS` to this repo's Releases.
   The plugin's platform build scripts (Gradle / CocoaPods / CMake) download
@@ -21,6 +21,19 @@ for Flutter, via FFI. Nine languages including Chinese, streaming PCM output,
   `NeuTts.bundledDataDir()` resolves it per platform (Android: extracted
   from app assets on first use; desktop: beside the executable; Apple:
   inside `NeuTTS.xcframework`).
+- **Architecture support:**
+
+  | Platform | Architectures | Notes |
+  |---|---|---|
+  | Android | arm64-v8a, x86_64 | x86_64 is for emulators |
+  | iOS | arm64 (+ arm64 simulator) | upstream `build_apple.sh` is arm64-only |
+  | macOS | arm64 | Apple silicon; no Intel slice upstream |
+  | Windows | x64, arm64 | |
+  | Linux | x64, arm64 | |
+
+  The platform build scripts pick the tarball matching the target
+  architecture automatically (Android ABI / `CMAKE_SYSTEM_PROCESSOR`).
+
 - **Telemetry is off.** The plugin always opens models with
   `telemetry = 0`, and CI builds carry no reporting endpoint.
 
@@ -114,7 +127,7 @@ against the mirror's `SHA256SUMS` where provided.
 
 1. Bump `prebuilt_version.txt` and the podspec/pubspec versions.
 2. Push a tag `v<version>` (or run the workflow manually with a version).
-3. CI builds all five platforms and publishes the Release.
+3. CI builds all platforms/architectures and publishes the Release.
 4. To upgrade the upstream runtime, change `NEUTTS_REF` in
    `.github/workflows/build-prebuilt.yml`, then repeat the above.
 

@@ -36,10 +36,16 @@ jobs:
           # and the second gets cancelled after ~15 minutes queued.
           - platform: apple
             os: macos-latest
+          - platform: android-x86_64
+            os: ubuntu-latest
           - platform: windows-x64
             os: windows-latest
+          - platform: windows-arm64
+            os: windows-11-arm
           - platform: linux-x64
             os: ubuntu-latest
+          - platform: linux-arm64
+            os: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
 
@@ -63,22 +69,23 @@ jobs:
 
       # ---------- Android ----------
       - name: Set up Android NDK r28
-        if: matrix.platform == 'android-arm64'
+        if: startsWith(matrix.platform, 'android-')
         uses: nttld/setup-ndk@v1
         id: setup-ndk
         with:
           ndk-version: r28
 
-      - name: Build Android (arm64)
-        if: matrix.platform == 'android-arm64'
+      - name: Build Android (${{ matrix.platform }})
+        if: startsWith(matrix.platform, 'android-')
         shell: bash
         env:
           ANDROID_NDK: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
           cd neutts-upstream/runtime
-          scripts/build_android.sh --abi arm64-v8a --out "$GITHUB_WORKSPACE/dist/android"
+          ABI=arm64-v8a; [ "${{ matrix.platform }}" = "android-x86_64" ] && ABI=x86_64
+          scripts/build_android.sh --abi "$ABI" --out "$GITHUB_WORKSPACE/dist/android"
           mkdir -p "$GITHUB_WORKSPACE/pkg"
-          cp "$GITHUB_WORKSPACE/dist/android/libs/arm64-v8a/libneutts.so" "$GITHUB_WORKSPACE/pkg/"
+          cp "$GITHUB_WORKSPACE/dist/android/libs/$ABI/libneutts.so" "$GITHUB_WORKSPACE/pkg/"
           cp -R "$GITHUB_WORKSPACE/dist/android/neutts-data" "$GITHUB_WORKSPACE/pkg/"
           cp LICENSE THIRD_PARTY_NOTICES.md "$GITHUB_WORKSPACE/pkg/" 2>/dev/null || true
           cp -R licenses "$GITHUB_WORKSPACE/pkg/" 2>/dev/null || true
@@ -101,12 +108,13 @@ jobs:
           test -d "$GITHUB_WORKSPACE/pkg/NeuTTS.xcframework" || { echo "::error::NeuTTS.xcframework not produced"; exit 1; }
 
       # ---------- Windows / Linux (CMake) ----------
-      - name: Build Windows x64
-        if: matrix.platform == 'windows-x64'
+      - name: Build Windows (${{ matrix.platform }})
+        if: startsWith(matrix.platform, 'windows-')
         shell: bash
         run: |
           cd neutts-upstream/runtime
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -T ClangCL \
+          ARCH=x64; [ "${{ matrix.platform }}" = "windows-arm64" ] && ARCH=ARM64
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -T ClangCL -A "$ARCH" \
             -DNEUTTS_SHARED=ON -DNEUTTS_CLI=OFF -DNEUTTS_TESTS=OFF
           cmake --build build -j --config Release
           mkdir -p "$GITHUB_WORKSPACE/pkg"
@@ -116,8 +124,8 @@ jobs:
           cp -R licenses "$GITHUB_WORKSPACE/pkg/" 2>/dev/null || true
           test -f "$GITHUB_WORKSPACE/pkg/neutts.dll" || { echo "::error::neutts.dll not produced"; exit 1; }
 
-      - name: Build Linux x64
-        if: matrix.platform == 'linux-x64'
+      - name: Build Linux (${{ matrix.platform }})
+        if: startsWith(matrix.platform, 'linux-')
         shell: bash
         run: |
           cd neutts-upstream/runtime
