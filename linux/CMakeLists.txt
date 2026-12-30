@@ -74,9 +74,4 @@ endif()
 # the bundle dir after plugins are configured (and is a generator
 # expression on Windows), so address the executable's directory
 # directly instead of capturing the prefix.
-if(DEFINED BINARY_NAME)
-  install(DIRECTORY "${_dir}/neutts-data"
-          DESTINATION "$<TARGET_FILE_DIR:${BINARY_NAME}>")
-else()
-  install(DIRECTORY "${_dir}/neutts-data" DESTINATION ".")
-endif()
+install(DIRECTORY "${_dir}/neutts-data" DESTINATION ".")
