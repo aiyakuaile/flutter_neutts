@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:ffi/ffi.dart';
 // Hide Size: dart:ui (re-exported by services) clashes with dart:ffi's Size.
 import 'package:flutter/services.dart' hide Size;
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'bindings.dart';
@@ -94,8 +95,8 @@ class NeuTts {
   static Future<String> bundledDataDir() async {
     if (Platform.isAndroid) {
       final support = await getApplicationSupportDirectory();
-      final dir = Directory('${support.path}/neutts-data');
-      final marker = File('${dir.path}/.extracted');
+      final dir = Directory(p.join(support.path, 'neutts-data'));
+      final marker = File(p.join(dir.path, '.extracted'));
       if (!marker.existsSync()) {
         final manifest =
             await rootBundle.loadString('neutts-data-manifest.txt');
@@ -103,8 +104,9 @@ class NeuTts {
           // Manifests generated on Windows may carry backslashes.
           final rel = raw.trim().replaceAll('\\', '/');
           if (rel.isEmpty) continue;
-          final bytes = await rootBundle.load('neutts-data/$rel');
-          final file = File('${dir.path}/$rel');
+          final bytes =
+              await rootBundle.load(p.posix.join('neutts-data', rel));
+          final file = File(p.joinAll([dir.path, ...p.posix.split(rel)]));
           await file.parent.create(recursive: true);
           await file.writeAsBytes(bytes.buffer.asUint8List(), flush: true);
         }
