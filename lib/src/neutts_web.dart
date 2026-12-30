@@ -391,7 +391,7 @@ window.dispatchEvent(new Event('$key'));
       return bytes;
     }
     while (true) {
-      final result = await (reader as JSObject)
+      final result = await reader
           .callMethod<JSPromise>('read'.toJS)
           .toDart as JSObject;
       final doneFlag =
