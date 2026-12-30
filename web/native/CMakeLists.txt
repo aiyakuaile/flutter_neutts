@@ -59,7 +59,7 @@ endforeach()
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/wasm_compat.h")
     set(_compat "SHELL:$<$<COMPILE_LANGUAGE:CXX>:-include \\\"${CMAKE_CURRENT_SOURCE_DIR}/wasm_compat.h\\\">")
 endif()
-target_compile_options(neutts_engine PRIVATE -mavx2 -mfma -D__F16C__=1 ${_compat})
+target_compile_options(neutts_engine PRIVATE -mavx2 -D__F16C__=1 ${_compat})
 
 if(NEUTTS_WEB_SINGLE)
     set(_name neutts-web)
