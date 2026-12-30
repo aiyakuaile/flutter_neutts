@@ -11,6 +11,10 @@ on:
       version:
         description: "Release version (without leading v), e.g. 0.1.0"
         required: true
+      platform:
+        description: "Single platform to build for debugging, or all"
+        required: false
+        default: all
 
 permissions:
   contents: write
@@ -24,6 +28,7 @@ env:
 jobs:
   build:
     name: ${{ matrix.platform }}
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == matrix.platform
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -87,7 +92,8 @@ jobs:
           ABI=arm64-v8a; [ "${{ matrix.platform }}" = "android-x86_64" ] && ABI=x86_64
           set -o pipefail
           { scripts/build_android.sh --abi "$ABI" --out "$GITHUB_WORKSPACE/dist/android"; } 2>&1 | tee "$GITHUB_WORKSPACE/build-android.log" || {
-            tail -n 80 "$GITHUB_WORKSPACE/build-android.log" | while IFS= read -r line; do echo "::error::$line"; done
+            msg=$( { grep -iE "error|fatal|FAILED|undefined|not found" "$GITHUB_WORKSPACE/build-android.log" | tail -n 40; tail -n 5 "$GITHUB_WORKSPACE/build-android.log"; } )
+            msg=${msg//%/%25}; msg=${msg//$'\n'/%0A}; echo "::error::$msg"
             exit 1
           }
           mkdir -p "$GITHUB_WORKSPACE/pkg"
@@ -107,7 +113,8 @@ jobs:
           cd neutts-upstream/runtime
           set -o pipefail
           { scripts/build_apple.sh --slices "ios ios-sim macos" --out "$GITHUB_WORKSPACE/dist/apple"; } 2>&1 | tee "$GITHUB_WORKSPACE/build-apple.log" || {
-            tail -n 80 "$GITHUB_WORKSPACE/build-apple.log" | while IFS= read -r line; do echo "::error::$line"; done
+            msg=$( { grep -iE "error|fatal|FAILED|undefined|not found" "$GITHUB_WORKSPACE/build-apple.log" | tail -n 40; tail -n 5 "$GITHUB_WORKSPACE/build-apple.log"; } )
+            msg=${msg//%/%25}; msg=${msg//$'\n'/%0A}; echo "::error::$msg"
             exit 1
           }
           mkdir -p "$GITHUB_WORKSPACE/pkg"
@@ -128,7 +135,8 @@ jobs:
           { cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -T ClangCL -A "$ARCH" \
               -DNEUTTS_SHARED=ON -DNEUTTS_CLI=OFF -DNEUTTS_TESTS=OFF && \
             cmake --build build -j --config Release; } 2>&1 | tee "$GITHUB_WORKSPACE/build-windows.log" || {
-            tail -n 80 "$GITHUB_WORKSPACE/build-windows.log" | while IFS= read -r line; do echo "::error::$line"; done
+            msg=$( { grep -iE "error|fatal|FAILED|undefined|not found" "$GITHUB_WORKSPACE/build-windows.log" | tail -n 40; tail -n 5 "$GITHUB_WORKSPACE/build-windows.log"; } )
+            msg=${msg//%/%25}; msg=${msg//$'\n'/%0A}; echo "::error::$msg"
             exit 1
           }
           mkdir -p "$GITHUB_WORKSPACE/pkg"
@@ -147,7 +155,8 @@ jobs:
           { cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
               -DNEUTTS_SHARED=ON -DNEUTTS_CLI=OFF -DNEUTTS_TESTS=OFF && \
             cmake --build build -j; } 2>&1 | tee "$GITHUB_WORKSPACE/build-linux.log" || {
-            tail -n 80 "$GITHUB_WORKSPACE/build-linux.log" | while IFS= read -r line; do echo "::error::$line"; done
+            msg=$( { grep -iE "error|fatal|FAILED|undefined|not found" "$GITHUB_WORKSPACE/build-linux.log" | tail -n 40; tail -n 5 "$GITHUB_WORKSPACE/build-linux.log"; } )
+            msg=${msg//%/%25}; msg=${msg//$'\n'/%0A}; echo "::error::$msg"
             exit 1
           }
           mkdir -p "$GITHUB_WORKSPACE/pkg"
@@ -173,7 +182,8 @@ jobs:
           mkdir -p pkg
           set -o pipefail
           tool/build_web.sh "$GITHUB_WORKSPACE/neutts-upstream" "$GITHUB_WORKSPACE/pkg" 2>&1 | tee build-web.log || {
-            tail -n 80 build-web.log | while IFS= read -r line; do echo "::error::$line"; done
+            msg=$( { grep -iE "error|fatal|FAILED|undefined|not found" build-web.log | tail -n 40; tail -n 5 build-web.log; } )
+            msg=${msg//%/%25}; msg=${msg//$'\n'/%0A}; echo "::error::$msg"
             exit 1
           }
           cp neutts-upstream/runtime/LICENSE neutts-upstream/runtime/THIRD_PARTY_NOTICES.md pkg/ 2>/dev/null || true
@@ -204,6 +214,7 @@ jobs:
 
   release:
     name: Publish release
+    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all'
     needs: build
     runs-on: ubuntu-latest
     steps:
