@@ -45,7 +45,7 @@ dependencies:
   flutter_neutts:
     git:
       url: https://github.com/aiyakuaile/flutter_neutts.git
-      ref: v0.2.0
+      ref: v0.3.0
 ```
 
 ```dart
@@ -235,10 +235,9 @@ final pcm = await tts.synthesizeAsync('你好，我是 V仔。',
   `synthesizeAsync` and `synthesizeStreamByVoice` work on both.
 - Voice cloning and word timings on web (`createVoiceWeb`,
   `synthesizeWithWordsAsync`, `synthesizeStreamWithWords`) need a WASM
-  engine built with the `nw_clone`/`nw_speak_words` bridge — that lands
-  in the next release after v0.2.0. With an older engine they throw
-  `UnsupportedError` (`tts.supportsCloneAndWords` checks up front);
-  self-host a newer engine via `wasmBaseUrl` to use them sooner.
+  engine built with the `nw_clone`/`nw_speak_words` bridge — included
+  since v0.3.0. With an older self-hosted engine they throw
+  `UnsupportedError` (`tts.supportsCloneAndWords` checks up front).
   `createVoiceWeb` returns the cloned `.mtv` bytes so the app can
   persist them and reopen with `voiceOpenWeb`.
 

@@ -32,9 +32,9 @@ class NeuTts {
 
   static const int sampleRate = 24000;
 
-  /// Release whose assets carry the WASM engine. The web assets first
-  /// ship in v0.2.0; pass `wasmBaseUrl` to self-host them instead.
-  static const String webAssetVersion = '0.2.0';
+  /// Release whose assets carry the WASM engine; pass `wasmBaseUrl`
+  /// to self-host them instead.
+  static const String webAssetVersion = '0.3.0';
   static const String _defaultWasmBase =
       'https://aiyakuaile.github.io/flutter_neutts/v$webAssetVersion/';
 
@@ -80,7 +80,7 @@ class NeuTts {
     if (!supportsCloneAndWords) {
       throw UnsupportedError(
           'this WASM engine predates voice cloning / word timings; '
-          'use an engine from v0.3.0+ (wasmBaseUrl) once released');
+          'use an engine from v0.3.0+ (wasmBaseUrl)');
     }
   }
 
