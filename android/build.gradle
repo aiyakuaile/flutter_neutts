@@ -24,6 +24,10 @@ rootProject.allprojects {
 
 apply plugin: "com.android.library"
 
+// Resolve against project.buildDir (Flutter redirects plugin build dirs to
+// <app>/build/<plugin>), not the project dir.
+def prebuiltDir = new File(project.buildDir, "prebuilt")
+
 android {
     namespace = "com.aiyakuaile.flutter_neutts"
     compileSdk = 35
@@ -37,10 +41,10 @@ android {
 
     sourceSets {
         main {
-            jniLibs.srcDirs = ["build/prebuilt/jniLibs"]
+            jniLibs.srcDirs = [new File(prebuiltDir, "jniLibs").path]
             // neutts-data (text front-end) + manifest, extracted at runtime
             // by NeuTts.bundledDataDir().
-            assets.srcDirs = ["build/prebuilt/assets"]
+            assets.srcDirs = [new File(prebuiltDir, "assets").path]
         }
     }
 }
@@ -49,7 +53,6 @@ def prebuiltVersion = new File(project.projectDir, "../prebuilt_version.txt").te
 def releaseBase = "https://github.com/aiyakuaile/flutter_neutts/releases/download/v${prebuiltVersion}"
 // ABI -> release asset suffix
 def abiAssets = ["arm64-v8a": "android-arm64", "x86_64": "android-x86_64"]
-def prebuiltDir = new File(project.buildDir, "prebuilt")
 def soFiles = abiAssets.keySet().collect {
     new File(prebuiltDir, "jniLibs/${it}/libneutts.so")
 }
