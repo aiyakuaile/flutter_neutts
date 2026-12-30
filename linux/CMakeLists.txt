@@ -70,7 +70,13 @@ set(flutter_neutts_bundled_libraries "${_dll}" PARENT_SCOPE)
 if(NOT EXISTS "${_dir}/neutts-data")
   message(FATAL_ERROR "flutter_neutts: neutts-data missing after extracting ${_asset}")
 endif()
-# Copy at install time: the app sets CMAKE_INSTALL_PREFIX to its
-# bundle dir after plugins are configured, so a destination captured
-# at configure time would bake in the default prefix.
-install(CODE "file(COPY \"${_dir}/neutts-data\" DESTINATION \"\${CMAKE_INSTALL_PREFIX}\")")
+# Ship beside the executable. CMAKE_INSTALL_PREFIX is only set to
+# the bundle dir after plugins are configured (and is a generator
+# expression on Windows), so address the executable's directory
+# directly instead of capturing the prefix.
+if(DEFINED BINARY_NAME)
+  install(DIRECTORY "${_dir}/neutts-data"
+          DESTINATION "$<TARGET_FILE_DIR:${BINARY_NAME}>")
+else()
+  install(DIRECTORY "${_dir}/neutts-data" DESTINATION ".")
+endif()
