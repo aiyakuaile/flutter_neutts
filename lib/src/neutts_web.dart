@@ -639,13 +639,13 @@ window.dispatchEvent(new Event('$key'));
       throw NeuTtsException(-1, 'HTTP ${response.status} fetching $url');
     }
     // Content-Length counts compressed bytes when the host gzips
-    // (GitHub Pages does); the browser hands us decompressed bytes,
-    // so length comparison and progress totals are meaningless then.
-    final encoded =
-        (response.headers.get('content-encoding') ?? '').isNotEmpty;
-    final total = encoded
-        ? 0
-        : int.tryParse(response.headers.get('content-length') ?? '') ?? 0;
+    // (GitHub Pages does); the browser hands us decompressed bytes.
+    // Content-Encoding is not a CORS-safelisted header and Pages does
+    // not expose it, so JS cannot see it — completeness is therefore
+    // "received at least Content-Length" (see _requireComplete), and
+    // progress fractions clamp at 1.
+    final total =
+        int.tryParse(response.headers.get('content-length') ?? '') ?? 0;
     final builder = BytesBuilder(copy: false);
     final reader = response.body?.getReader();
     if (reader == null) {
@@ -678,7 +678,10 @@ window.dispatchEvent(new Event('$key'));
   }
 
   static void _requireComplete(String url, int received, int total) {
-    if (total > 0 && received != total) {
+    // received > total happens with gzip hosts (decompressed bytes
+    // exceed the compressed Content-Length); only a short read is
+    // incomplete.
+    if (total > 0 && received < total) {
       throw NeuTtsException(-1,
           'incomplete download for $url ($received/$total bytes); not cached');
     }
