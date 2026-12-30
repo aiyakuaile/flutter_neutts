@@ -70,6 +70,24 @@ Built-in Chinese voices: `wei` (male), `lin` (female), `jun` (male).
 Each voice file needs the transcript of its recording (see `voices.json`
 in the upstream repo / model mirror).
 
+## Try the example
+
+The `example/` app exercises every plugin feature: model download with
+progress and SHA256 verification, voice/language selection, whole-utterance
+and streaming synthesis with timing metrics, language-support query, and
+stop/interrupt.
+
+```bash
+cd example
+flutter run          # pick a device: Android, iOS, macOS, Windows or Linux
+```
+
+Tap **Download model** first (about 80 MB from a community mirror, verified
+against pinned SHA256 digests, hf-mirror with official-host fallback), then
+pick a voice and synthesize. Note the example collects streamed chunks and
+plays them at the end while showing first-chunk latency; a production app
+would feed chunks into a PCM stream player as they arrive.
+
 ## Downloading the model at runtime
 
 Upstream model files are in a gated Hugging Face repo
