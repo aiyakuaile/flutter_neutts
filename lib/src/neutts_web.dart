@@ -229,8 +229,13 @@ class NeuTts {
     _audioSinks[id] = controller.add;
     final done = Completer<int>();
     _pending[id] = done;
-    _module.callMethod<JSAny?>('_nw_speak'.toJS, id.toJS, handle.toJS,
-        _newUtf8(text).toJS, _newUtf8(language).toJS, seed.toJS);
+    _module.callMethodVarArgs<JSAny?>('_nw_speak'.toJS, [
+      id.toJS,
+      handle.toJS,
+      _newUtf8(text).toJS,
+      _newUtf8(language).toJS,
+      seed.toJS,
+    ]);
     done.future.then((status) {
       _audioSinks.remove(id);
       if (status != 0 && !controller.isClosed) {

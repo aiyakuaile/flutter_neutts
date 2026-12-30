@@ -5,6 +5,7 @@ import 'neutts_common.dart';
 /// Fallback for platforms with neither dart:io nor JS interop.
 class NeuTts {
   static const int sampleRate = 24000;
+  bool get threaded => false;
   static String get version => throw UnsupportedError('unsupported platform');
   static Future<String> bundledDataDir() =>
       throw UnsupportedError('unsupported platform');

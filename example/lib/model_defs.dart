@@ -57,10 +57,3 @@ const voiceDefs = [
 
 const languageCodes = ['zh', 'en', 'fr', 'de', 'es', 'pt', 'it', 'ko', 'ja'];
 
-class HomePage extends StatefulWidget {
-  const HomePage({super.key});
-  @override
-  State<HomePage> createState() => _HomePageState();
-}
-
-class _HomePageState extends State<HomePage> {
