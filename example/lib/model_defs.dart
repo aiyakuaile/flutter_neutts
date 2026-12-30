@@ -8,9 +8,26 @@ class RemoteFile {
 }
 
 /// Community ungated mirror (byte-identical to the gated upstream repo).
-/// hf-mirror is tried first for mainland-China networks, official host
-/// is the fallback; swap the order if you are elsewhere.
+/// Native: hf-mirror first for mainland-China networks, official host
+/// as fallback; swap the order if you are elsewhere.
 const mirrorHosts = ['https://hf-mirror.com', 'https://huggingface.co'];
+
+/// Web: official host only. hf-mirror sends no CORS headers (its
+/// redirect has no Access-Control-Allow-Origin), so browsers block the
+/// download; huggingface.co and its CDN do send them.
+const webMirrorHosts = ['https://huggingface.co'];
+
+/// ModelScope mirror of the three GGUF files (backbone/decoder/encoder,
+/// SHA256 identical to the pinned digests below; no voice .mtv files,
+/// voices still come from the HF mirror). Fast in mainland China.
+/// Note: large-file responses were observed without
+/// Access-Control-Allow-Origin, so web tries ModelScope first and
+/// falls back to huggingface.co if the browser blocks it.
+const modelScopeBase =
+    'https://modelscope.cn/models/oddmeta/neutts-mini-1-q8-0/resolve/master';
+
+String? modelScopeUrl(RemoteFile f) =>
+    f.localName.endsWith('.gguf') ? '$modelScopeBase/${f.localName}' : null;
 const mirrorRepo = 'Kiyowwu/neuvoice-models';
 
 const modelFiles = [

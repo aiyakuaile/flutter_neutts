@@ -24,9 +24,12 @@ rootProject.allprojects {
 
 apply plugin: "com.android.library"
 
-// Resolve against project.buildDir (Flutter redirects plugin build dirs to
-// <app>/build/<plugin>), not the project dir.
-def prebuiltDir = new File(project.buildDir, "prebuilt")
+// Prebuilt download location. Must NOT use project.buildDir: Flutter apps
+// redirect every subproject's buildDir into the app build folder, so a
+// sourceSets path relative to this project would point somewhere else and
+// the .so/assets would silently not be packaged. Anchor both the download
+// task and the sourceSets to the same absolute path under this project.
+def prebuiltDir = new File(project.projectDir, "build/prebuilt")
 
 android {
     namespace = "com.aiyakuaile.flutter_neutts"
@@ -41,10 +44,12 @@ android {
 
     sourceSets {
         main {
-            jniLibs.srcDirs = [new File(prebuiltDir, "jniLibs").path]
+            jniLibs.srcDirs = [new File(prebuiltDir, "jniLibs")]
             // neutts-data (text front-end) + manifest, extracted at runtime
-            // by NeuTts.bundledDataDir().
-            assets.srcDirs = [new File(prebuiltDir, "assets").path]
+            // by NeuTts.bundledDataDir(). The task places them under
+            // flutter_assets/ so Dart rootBundle can load them; plain
+            // Android assets are not visible to rootBundle.
+            assets.srcDirs = [new File(prebuiltDir, "assets")]
         }
     }
 }
@@ -56,10 +61,11 @@ def abiAssets = ["arm64-v8a": "android-arm64", "x86_64": "android-x86_64"]
 def soFiles = abiAssets.keySet().collect {
     new File(prebuiltDir, "jniLibs/${it}/libneutts.so")
 }
+def manifestFile = new File(prebuiltDir, "assets/flutter_assets/neutts-data-manifest.txt")
 
 tasks.register("fetchNeuttsPrebuilt") {
     description = "Download and verify the prebuilt NeuTTS native libraries"
-    outputs.files(soFiles)
+    outputs.files(soFiles + [manifestFile])
     doLast {
         prebuiltDir.mkdirs()
         def sums = new File(prebuiltDir, "SHA256SUMS")
@@ -82,7 +88,7 @@ tasks.register("fetchNeuttsPrebuilt") {
         abiAssets.each { abi, suffix ->
             def assetName = "flutter_neutts-${prebuiltVersion}-${suffix}.tar.gz"
             def soFile = new File(prebuiltDir, "jniLibs/${abi}/libneutts.so")
-            if (soFile.exists()) {
+            if (soFile.exists() && manifestFile.exists()) {
                 return
             }
             def tarball = new File(prebuiltDir, assetName)
@@ -122,7 +128,7 @@ tasks.register("fetchNeuttsPrebuilt") {
             soFile.bytes = srcSo.bytes
             // neutts-data is architecture-independent; take it from the
             // first ABI processed.
-            def assetsDir = new File(prebuiltDir, "assets")
+            def assetsDir = new File(prebuiltDir, "assets/flutter_assets")
             def dataDst = new File(assetsDir, "neutts-data")
             if (!dataDst.exists()) {
                 def dataSrc = new File(extractDir, "neutts-data")

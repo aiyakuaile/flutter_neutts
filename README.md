@@ -147,7 +147,9 @@ flutter run          # Android, iOS, macOS, Windows, Linux, or: flutter run -d c
 ```
 
 Tap **Download model** first (about 80 MB from a community mirror, verified
-against pinned SHA256 digests, hf-mirror with official-host fallback), then
+against pinned SHA256 digests; GGUF files try ModelScope first, then
+hf-mirror/huggingface.co on native and huggingface.co on web — see the
+CORS note under "Web"), then
 pick a voice and synthesize. Note the example collects streamed chunks and
 plays them at the end while showing first-chunk latency; a production app
 would feed chunks into a PCM stream player as they arrive.
@@ -189,8 +191,20 @@ final pcm = await tts.synthesizeAsync('你好，我是 V仔。',
   the single-threaded build runs instead — it works, just slower.
   `flutter run -d chrome` does not set the headers.
 - **WASM SIMD is required** (all modern browsers).
-- The engine files default to this repo's GitHub Release assets
-  (first shipped in v0.2.0). Pass `wasmBaseUrl` to `openWeb` to self-host
+- **Downloads need CORS.** Browsers only fetch cross-origin files from
+  hosts sending `Access-Control-Allow-Origin`. huggingface.co (and its
+  CDN) and GitHub Pages do; **hf-mirror and GitHub Release assets do
+  not** — pointing web downloads at either fails with
+  `TypeError: Failed to fetch`. So on web, download the model from
+  huggingface.co, not via hf-mirror. ModelScope
+  (`oddmeta/neutts-mini-1-q8-0`, the three GGUF files, hashes identical
+  to the HF mirror; no voice files) is fast in mainland China, but its
+  large-file responses were observed without CORS headers, so the
+  example tries ModelScope first and falls back to huggingface.co;
+  voices always come from huggingface.co. The engine
+  files default to this repo's GitHub Pages mirror of the Release
+  assets (`https://aiyakuaile.github.io/flutter_neutts/v<version>/`,
+  first shipped in v0.2.0). Pass `wasmBaseUrl` to `openWeb` to self-host
   `neutts-web*.mjs/.wasm` next to your app instead — recommended if your
   COEP policy blocks cross-origin fetches.
 - On web, `NeuTts.open`/`voiceOpen`/`synthesize` (path/sync variants)
@@ -216,6 +230,8 @@ for example:
 - `https://huggingface.co/exoplanet/neutts-mini-1`
 - `https://huggingface.co/Kiyowwu/neuvoice-models`
 - `https://huggingface.co/lunahr/neutts-mini-1-ungated`
+- `https://modelscope.cn/models/oddmeta/neutts-mini-1-q8-0` (GGUF files
+  only, no voices; fast in mainland China)
 
 Files needed for synthesis with built-in voices:
 
@@ -224,9 +240,10 @@ Files needed for synthesis with built-in voices:
 - `voices/<name>.mtv` + its transcript
 
 Voice cloning additionally needs `neutts-voice-encoder-q8_0.gguf` (~49 MB).
-For mainland-China users, route Hugging Face downloads through a mirror
-(e.g. hf-mirror) with fallback to the official host, and verify SHA256
-against the mirror's `SHA256SUMS` where provided.
+For mainland-China users on native platforms, route Hugging Face downloads
+through a mirror (e.g. hf-mirror) with fallback to the official host, and
+verify SHA256 against the mirror's `SHA256SUMS` where provided. On web,
+use huggingface.co directly (hf-mirror sends no CORS headers).
 
 ## Releasing prebuilt libraries
 

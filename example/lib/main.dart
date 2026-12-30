@@ -140,7 +140,7 @@ class _HomePageState extends State<HomePage> {
         _status = 'download complete, SHA256 verified';
       }
     } catch (e) {
-      _status = 'download failed (tap to retry): $e';
+      _status = 'download failed (tap to retry): ${_downloadErrorHint(e)}';
     } finally {
       _downloading = false;
       _downloadProgress = null;
@@ -150,28 +150,55 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  String _mirrorUrl(String remotePath) =>
-      '${mirrorHosts.first}/$mirrorRepo/resolve/main/$remotePath';
+  /// Browsers report CORS blocks and network failures identically
+  /// (TypeError: Failed to fetch); name both so the user can act.
+  String _downloadErrorHint(Object e) {
+    final msg = '$e';
+    if (kIsWeb && (msg.contains('Failed to fetch') || msg.contains('CORS'))) {
+      return '$msg\nLikely a CORS block or network failure: the download '
+          'host must send Access-Control-Allow-Origin (hf-mirror does '
+          'not; huggingface.co does). Check your network/proxy and retry.';
+    }
+    return msg;
+  }
+
+  // Web only: huggingface.co (CORS-enabled), never hf-mirror — see
+  // webMirrorHosts in model_defs.dart.
+  String _webMirrorUrl(String remotePath) =>
+      '${webMirrorHosts.first}/$mirrorRepo/resolve/main/$remotePath';
 
   /// Web: download engine + model (Cache API), open all voices.
+  /// Model GGUFs try ModelScope first (fast in mainland China), then
+  /// huggingface.co; voices only exist on the HF mirror.
   Future<NeuTts> _openWeb() async {
     if (_tts != null) return _tts!;
-    final tts = await NeuTts.openWeb(
-      backboneUrl: _mirrorUrl(modelFiles[0].remotePath),
-      decoderUrl: _mirrorUrl(modelFiles[1].remotePath),
-      onProgress: (fraction, label) {
-        if (mounted) {
-          setState(() {
-            _downloadProgress = fraction;
-            _downloadLabel = label;
-          });
-        }
-      },
-    );
+    void progress(double fraction, String label) {
+      if (mounted) {
+        setState(() {
+          _downloadProgress = fraction;
+          _downloadLabel = label;
+        });
+      }
+    }
+
+    NeuTts tts;
+    try {
+      tts = await NeuTts.openWeb(
+        backboneUrl: modelScopeUrl(modelFiles[0]),
+        decoderUrl: modelScopeUrl(modelFiles[1]),
+        onProgress: progress,
+      );
+    } catch (_) {
+      tts = await NeuTts.openWeb(
+        backboneUrl: _webMirrorUrl(modelFiles[0].remotePath),
+        decoderUrl: _webMirrorUrl(modelFiles[1].remotePath),
+        onProgress: progress,
+      );
+    }
     for (final v in voiceDefs) {
       await tts.voiceOpenWeb(
         name: v.name,
-        voiceUrl: _mirrorUrl('voices/${v.name}.mtv'),
+        voiceUrl: _webMirrorUrl('voices/${v.name}.mtv'),
         transcript: v.transcript,
         language: v.language,
       );
@@ -398,7 +425,7 @@ class _HomePageState extends State<HomePage> {
     if (!await _recorder.hasPermission()) {
       setState(() => _cloneStatus =
           'microphone permission denied; enable microphone access for '
-          'this app in system settings, then tap Record again');
+              'this app in system settings, then tap Record again');
       return;
     }
     _recordPcm.clear();
@@ -432,20 +459,30 @@ class _HomePageState extends State<HomePage> {
       final int warnings;
       if (kIsWeb) {
         final tts = await _ensureTts();
-        final result = await tts.createVoiceWeb(
-          name: 'cloned',
-          encoderUrl: _mirrorUrl(encoderFile.remotePath),
-          samples: samples,
-          sampleRate: _recordSampleRate,
-          transcript: _cloneTextController.text,
-          language: _language,
-          onProgress: (fraction, label) {
-            if (mounted) {
-              setState(() => _cloneStatus =
-                  'downloading $label ${(fraction * 100).toStringAsFixed(0)}%');
-            }
-          },
-        );
+        // Encoder: ModelScope first, huggingface.co fallback (see
+        // modelScopeUrl note in model_defs.dart).
+        Future<({int warnings, Uint8List voiceBytes})> clone(
+                String encoderUrl) =>
+            tts.createVoiceWeb(
+              name: 'cloned',
+              encoderUrl: encoderUrl,
+              samples: samples,
+              sampleRate: _recordSampleRate,
+              transcript: _cloneTextController.text,
+              language: _language,
+              onProgress: (fraction, label) {
+                if (mounted) {
+                  setState(() => _cloneStatus =
+                      'downloading $label ${(fraction * 100).toStringAsFixed(0)}%');
+                }
+              },
+            );
+        ({int warnings, Uint8List voiceBytes}) result;
+        try {
+          result = await clone(modelScopeUrl(encoderFile)!);
+        } catch (_) {
+          result = await clone(_webMirrorUrl(encoderFile.remotePath));
+        }
         warnings = result.warnings;
         _openVoices.add('cloned');
       } else {
@@ -479,7 +516,7 @@ class _HomePageState extends State<HomePage> {
             : 'cloned voice ready (warnings: ${notes.join('; ')})';
       });
     } catch (e) {
-      setState(() => _cloneStatus = 'clone failed: $e');
+      setState(() => _cloneStatus = 'clone failed: ${_downloadErrorHint(e)}');
     } finally {
       _busy = false;
       if (mounted) setState(() {});

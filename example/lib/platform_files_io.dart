@@ -70,15 +70,21 @@ class ExampleFiles {
   Future<void> _downloadFile(
       RemoteFile f, void Function(int received) onProgress) async {
     Object? lastError;
-    for (final host in mirrorHosts) {
+    // ModelScope first for GGUF files (fast in mainland China), then
+    // hf-mirror, then the official HF host. Voices only exist on HF.
+    final urls = [
+      if (modelScopeUrl(f) != null) modelScopeUrl(f)!,
+      for (final host in mirrorHosts)
+        '$host/$mirrorRepo/resolve/main/${f.remotePath}',
+    ];
+    for (final url in urls) {
       try {
         final client = HttpClient();
         try {
-          final request = await client.getUrl(
-              Uri.parse('$host/$mirrorRepo/resolve/main/${f.remotePath}'));
+          final request = await client.getUrl(Uri.parse(url));
           final response = await request.close();
           if (response.statusCode != 200) {
-            throw HttpException('HTTP ${response.statusCode} from $host');
+            throw HttpException('HTTP ${response.statusCode} from $url');
           }
           final target = File('$modelDir/${f.localName}');
           await target.parent.create(recursive: true);
