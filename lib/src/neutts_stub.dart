@@ -15,6 +15,12 @@ class NeuTts {
           String? dataDir,
           int nThreads = 0}) =>
       throw UnsupportedError('unsupported platform');
+  static Future<NeuTts> openAsync(
+          {required String backbonePath,
+          required String decoderPath,
+          String? dataDir,
+          int nThreads = 0}) =>
+      throw UnsupportedError('unsupported platform');
   static Future<NeuTts> openWeb(
           {String? backboneUrl,
           Uint8List? backboneBytes,
@@ -25,7 +31,15 @@ class NeuTts {
       throw UnsupportedError('unsupported platform');
   bool supportsLanguage(String language) =>
       throw UnsupportedError('unsupported platform');
+  Future<bool> supportsLanguageAsync(String language) =>
+      throw UnsupportedError('unsupported platform');
   void voiceOpen(
+          {required String name,
+          required String voicePath,
+          required String transcript,
+          required String language}) =>
+      throw UnsupportedError('unsupported platform');
+  Future<void> voiceOpenAsync(
           {required String name,
           required String voicePath,
           required String transcript,
@@ -58,6 +72,15 @@ class NeuTts {
           {required String voice, required String language, int seed = 0}) =>
       throw UnsupportedError('unsupported platform');
   int createVoice(
+          {required String name,
+          required String encoderPath,
+          required Float32List samples,
+          required int sampleRate,
+          required String transcript,
+          required String language,
+          required String outVoicePath}) =>
+      throw UnsupportedError('unsupported platform');
+  Future<int> createVoiceAsync(
           {required String name,
           required String encoderPath,
           required Float32List samples,

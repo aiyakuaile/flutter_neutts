@@ -369,7 +369,7 @@ class _HomePageState extends State<HomePage> {
     }
     _modelReady = true;
     _libVersion =
-        'WASM engine (${tts.threaded ? 'multi-threaded' : 'single-threaded, no COOP/COEP'})';
+        'WASM engine (${tts.threaded ? 'Web Worker, UI stays free' : 'main thread fallback'})';
     if (mounted) setState(() {});
     return _tts = tts;
   }
@@ -427,25 +427,15 @@ class _HomePageState extends State<HomePage> {
     _openVoices.add(voice.name);
   }
 
-  /// Native whole-utterance synthesis runs on a worker isolate that
-  /// opens the voice file itself; it only needs the file present.
-  Future<void> _ensureVoiceFile(VoiceDef voice) async {
-    if (kIsWeb) return;
-    final f = RemoteFile('voices/${voice.name}.mtv', 'voices/${voice.name}.mtv',
-        voice.sha256, voice.bytes);
-    if (!await _downloadOne(f)) {
-      throw Exception('音色 ${voice.name} 下载失败，见下载页该行错误');
-    }
-  }
-
   Future<void> _refreshLangSupport() async {
     if (!_modelReady) return;
     try {
       final tts = await _ensureTts();
-      final parts = [
-        for (final lang in languageCodes)
-          '$lang:${tts.supportsLanguage(lang) ? 'yes' : 'no'}'
-      ];
+      final parts = <String>[];
+      for (final lang in languageCodes) {
+        parts.add(
+            '$lang:${await tts.supportsLanguageAsync(lang) ? 'yes' : 'no'}');
+      }
       _langSupport = parts.join('  ');
     } catch (e) {
       _langSupport = 'error: $e';
@@ -463,16 +453,10 @@ class _HomePageState extends State<HomePage> {
     });
     final sw = Stopwatch()..start();
     try {
-      final Float32List pcm;
-      if (kIsWeb) {
-        final tts = await _ensureTts();
-        await _ensureVoice(tts, _voice);
-        pcm = await tts.synthesizeAsync(_textController.text,
-            voice: _voice.name, language: _language);
-      } else {
-        await _ensureVoiceFile(_voice);
-        pcm = await _files.synthWhole(_voice, _language, _textController.text);
-      }
+      final tts = await _ensureTts();
+      await _ensureVoice(tts, _voice);
+      final pcm = await tts.synthesizeAsync(_textController.text,
+          voice: _voice.name, language: _language);
       sw.stop();
       await _playPcm(pcm);
       final audioSec = pcm.length / NeuTts.sampleRate;
@@ -560,21 +544,10 @@ class _HomePageState extends State<HomePage> {
     });
     final sw = Stopwatch()..start();
     try {
-      final SynthesisResult result;
-      if (kIsWeb) {
-        final tts = await _ensureTts();
-        await _ensureVoice(tts, _voice);
-        result = await tts.synthesizeWithWordsAsync(_textController.text,
-            voice: _voice.name, language: _language);
-      } else {
-        result = await _files.synthWithWords(
-          voiceName: _voice.name,
-          voicePath: '${_files.modelDir}/voices/${_voice.name}.mtv',
-          voiceTranscript: _voice.transcript,
-          language: _language,
-          text: _textController.text,
-        );
-      }
+      final tts = await _ensureTts();
+      await _ensureVoice(tts, _voice);
+      final result = await tts.synthesizeWithWordsAsync(_textController.text,
+          voice: _voice.name, language: _language);
       sw.stop();
       setState(() => _words = result.words);
       await _playPcm(result.pcm);
@@ -706,18 +679,15 @@ class _HomePageState extends State<HomePage> {
           throw Exception('编码器下载失败，见下载页该行错误');
         }
         if (mounted) setState(() => _cloneStatus = 'cloning...');
-        warnings = await _files.cloneVoice(
+        final tts = await _ensureTts();
+        warnings = await tts.createVoiceAsync(
+          name: 'cloned',
+          encoderPath: '${_files.modelDir}/${encoderFile.localName}',
           samples: samples,
           sampleRate: _recordSampleRate,
           transcript: _cloneTextController.text,
           language: _language,
-        );
-        final tts = await _ensureTts();
-        tts.voiceOpen(
-          name: 'cloned',
-          voicePath: _files.clonedVoicePath,
-          transcript: _cloneTextController.text,
-          language: _language,
+          outVoicePath: _files.clonedVoicePath,
         );
         _openVoices.add('cloned');
       }

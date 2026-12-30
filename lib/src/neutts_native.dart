@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
@@ -20,7 +21,8 @@ import 'neutts_common.dart';
 /// One call speaks at most 30 seconds; split longer text at sentences.
 class NeuTts {
   NeuTts._(this._bindings, this._model, this._backbonePath, this._decoderPath,
-      this._dataDir);
+      this._dataDir,
+      [this._nThreads = 0]);
 
   static const int sampleRate = 24000;
 
@@ -28,13 +30,18 @@ class NeuTts {
   bool get threaded => false;
 
   final NeuttsBindings _bindings;
+
+  /// Model owned by the calling isolate (sync API). Null when opened
+  /// via [openAsync], where the model lives in the worker isolate.
   Pointer<Void> _model;
   final String _backbonePath;
   final String _decoderPath;
   final String? _dataDir;
   final Map<String, Pointer<Void>> _voices = {};
-  final Map<String, ({String path, String transcript})> _voiceInfo = {};
+  final Map<String, ({String path, String transcript, String language})> _voiceInfo = {};
   bool _closed = false;
+  final int _nThreads;
+  _Worker? _worker;
 
   static DynamicLibrary _loadLibrary() {
     if (Platform.isAndroid || Platform.isLinux) {
@@ -77,7 +84,7 @@ class NeuTts {
         throw NeuTtsException(status, bindings.lastError().toDartString());
       }
       return NeuTts._(
-          bindings, outModel.value, backbonePath, decoderPath, dataDir);
+          bindings, outModel.value, backbonePath, decoderPath, dataDir, nThreads);
     } finally {
       calloc.free(options);
       calloc.free(backbone);
@@ -85,6 +92,47 @@ class NeuTts {
       if (data != null) calloc.free(data);
       calloc.free(outModel);
     }
+  }
+
+  /// Opens a model on a dedicated worker isolate that owns the model
+  /// and every voice handle; synthesis, streaming, cloning and voice
+  /// opening then run off the calling (UI) isolate and never block it.
+  /// Use the async APIs ([synthesizeAsync], [synthesizeStreamByVoice],
+  /// [synthesizeWithWordsAsync], [createVoiceAsync], [voiceOpenAsync])
+  /// with an instance opened this way; the synchronous APIs require
+  /// [open] and throw here.
+  static Future<NeuTts> openAsync({
+    required String backbonePath,
+    required String decoderPath,
+    String? dataDir,
+    int nThreads = 0,
+  }) async {
+    final tts = NeuTts._(NeuttsBindings(_loadLibrary()), nullptr, backbonePath,
+        decoderPath, dataDir, nThreads);
+    await tts._ensureWorker();
+    return tts;
+  }
+
+  Future<_Worker> _ensureWorker() async {
+    _checkOpen();
+    final existing = _worker;
+    if (existing != null) return existing;
+    final worker = await _Worker.spawn(
+      backbonePath: _backbonePath,
+      decoderPath: _decoderPath,
+      dataDir: _dataDir,
+      nThreads: _nThreads,
+      voices: {
+        for (final e in _voiceInfo.entries)
+          e.key: (path: e.value.path, transcript: e.value.transcript, language: e.value.language),
+      },
+    );
+    return _worker = worker;
+  }
+
+  void _killWorker() {
+    _worker?.kill();
+    _worker = null;
   }
 
   /// Resolves the `neutts-data` directory bundled with the prebuilt package.
@@ -157,14 +205,21 @@ class NeuTts {
           {NeuTtsDownloadProgress? onProgress}) =>
       throw UnsupportedError('NeuTts.cacheWebFile is only available on web');
 
-  /// Whole-utterance synthesis as a Future. On native this still runs on
-  /// the calling isolate (use a worker isolate for long text); on web it
-  /// completes when the WASM engine finishes.
+  /// Whole-utterance synthesis on the worker isolate; the calling
+  /// isolate stays free. The voice must be registered with
+  /// [voiceOpenAsync] (or [voiceOpen]).
   Future<Float32List> synthesizeAsync(String text,
-          {required String voice,
-          required String language,
-          int seed = 0}) async =>
-      synthesize(text, voice: voice, language: language, seed: seed);
+      {required String voice, required String language, int seed = 0}) async {
+    final info = _voiceInfo[voice];
+    if (info == null) throw NeuTtsException(-1, 'voice "$voice" is not open');
+    final worker = await _ensureWorker();
+    final result = await worker.request('synthesize', {
+      'voice': voice, 'path': info.path, 'transcript': info.transcript,
+      'voiceLanguage': info.language, 'text': text, 'language': language,
+      'seed': seed, 'withWords': false,
+    });
+    return result as Float32List;
+  }
 
   /// Streaming synthesis using an already-open voice (see [voiceOpen]).
   Stream<Float32List> synthesizeStreamByVoice(String text,
@@ -182,6 +237,7 @@ class NeuTts {
 
   bool supportsLanguage(String language) {
     _checkOpen();
+    _requireMainModel('supportsLanguage');
     final lang = language.toNativeUtf8();
     try {
       return _bindings.supportsLanguage(_model, lang) != 0;
@@ -190,7 +246,40 @@ class NeuTts {
     }
   }
 
+  /// Like [supportsLanguage], answered by the worker isolate.
+  Future<bool> supportsLanguageAsync(String language) async {
+    final worker = await _ensureWorker();
+    return await worker.request('supports', {'language': language}) as bool;
+  }
+
+  void _requireMainModel(String api) {
+    if (_model == nullptr) {
+      throw NeuTtsException(-1,
+          '$api needs a model opened with NeuTts.open; this instance was '
+          'opened with openAsync — use the async APIs');
+    }
+  }
+
+  /// Opens a voice on the worker isolate and registers it under [name]
+  /// for the async synthesis APIs. Never blocks the calling isolate.
+  Future<void> voiceOpenAsync({
+    required String name,
+    required String voicePath,
+    required String transcript,
+    required String language,
+  }) async {
+    _checkOpen();
+    _voiceInfo[name] =
+        (path: voicePath, transcript: transcript, language: language);
+    final worker = await _ensureWorker();
+    await worker.request('voiceOpen', {
+      'voice': name, 'path': voicePath, 'transcript': transcript,
+      'language': language,
+    });
+  }
+
   /// Opens a built-in or cloned voice (.mtv) and registers it under [name].
+  /// Blocking; prefer [voiceOpenAsync] on a UI isolate.
   void voiceOpen({
     required String name,
     required String voicePath,
@@ -198,6 +287,7 @@ class NeuTts {
     required String language,
   }) {
     _checkOpen();
+    _requireMainModel('voiceOpen');
     final path = voicePath.toNativeUtf8();
     final text = transcript.toNativeUtf8();
     final lang = language.toNativeUtf8();
@@ -210,7 +300,7 @@ class NeuTts {
       final old = _voices[name];
       if (old != null) _bindings.voiceClose(old);
       _voices[name] = outVoice.value;
-      _voiceInfo[name] = (path: voicePath, transcript: transcript);
+      _voiceInfo[name] = (path: voicePath, transcript: transcript, language: language);
     } finally {
       calloc.free(path);
       calloc.free(text);
@@ -233,6 +323,7 @@ class NeuTts {
   Float32List synthesize(String text,
       {required String voice, required String language, int seed = 0}) {
     _checkOpen();
+    _requireMainModel('synthesize');
     final textPtr = text.toNativeUtf8();
     final langPtr = language.toNativeUtf8();
     final outAudio = calloc<Pointer<Void>>();
@@ -285,6 +376,7 @@ class NeuTts {
     required String outVoicePath,
   }) {
     _checkOpen();
+    _requireMainModel('createVoice');
     final encoder = encoderPath.toNativeUtf8();
     final text = transcript.toNativeUtf8();
     final lang = language.toNativeUtf8();
@@ -329,6 +421,30 @@ class NeuTts {
   }) =>
       throw UnsupportedError('createVoiceWeb is only available on web');
 
+  /// Clones a voice on the worker isolate (see [createVoice] for the
+  /// parameters) and registers it under [name] for the async APIs.
+  /// Returns warning bits. Never blocks the calling isolate.
+  Future<int> createVoiceAsync({
+    required String name,
+    required String encoderPath,
+    required Float32List samples,
+    required int sampleRate,
+    required String transcript,
+    required String language,
+    required String outVoicePath,
+  }) async {
+    _checkOpen();
+    final worker = await _ensureWorker();
+    final warnings = await worker.request('clone', {
+      'voice': name, 'encoderPath': encoderPath, 'samples': samples,
+      'sampleRate': sampleRate, 'transcript': transcript,
+      'language': language, 'outVoicePath': outVoicePath,
+    }) as int;
+    _voiceInfo[name] =
+        (path: outVoicePath, transcript: transcript, language: language);
+    return warnings;
+  }
+
   List<WordTiming> _wordsOf(Pointer<Void> audio) {
     final count = _bindings.audioWordCount(audio);
     final words = <WordTiming>[];
@@ -357,6 +473,7 @@ class NeuTts {
   SynthesisResult synthesizeWithWords(String text,
       {required String voice, required String language, int seed = 0}) {
     _checkOpen();
+    _requireMainModel('synthesizeWithWords');
     final textPtr = text.toNativeUtf8();
     final langPtr = language.toNativeUtf8();
     final outAudio = calloc<Pointer<Void>>();
@@ -386,17 +503,31 @@ class NeuTts {
     }
   }
 
-  /// Cross-platform whole-utterance synthesis with word timings.
+  /// Whole-utterance synthesis with word timings, on the worker isolate.
   Future<SynthesisResult> synthesizeWithWordsAsync(String text,
-          {required String voice,
-          required String language,
-          int seed = 0}) async =>
-      synthesizeWithWords(text, voice: voice, language: language, seed: seed);
+      {required String voice, required String language, int seed = 0}) async {
+    final info = _voiceInfo[voice];
+    if (info == null) throw NeuTtsException(-1, 'voice "$voice" is not open');
+    final worker = await _ensureWorker();
+    final result = await worker.request('synthesize', {
+      'voice': voice, 'path': info.path, 'transcript': info.transcript,
+      'voiceLanguage': info.language, 'text': text, 'language': language,
+      'seed': seed, 'withWords': true,
+    }) as Map;
+    return SynthesisResult(
+      result['pcm'] as Float32List,
+      [
+        for (final w in result['words'] as List)
+          WordTiming(w[0] as String, (w[1] as num).toDouble(),
+              (w[2] as num).toDouble()),
+      ],
+    );
+  }
 
   /// Streaming synthesis with per-word timings: PCM chunks on the
-  /// stream, each word's timing via [onWord] as soon as it is final
-  /// (usually before that word's audio ends). Runs on a worker isolate
-  /// with its own model instance.
+  /// stream, each word's timing via [onWord] as soon as it is final.
+  /// Runs on the worker isolate. Cancelling the subscription stops
+  /// synthesis (the worker is restarted; voices reopen on next use).
   Stream<Float32List> synthesizeStreamWithWords(String text,
       {required String voice,
       required String language,
@@ -407,76 +538,76 @@ class NeuTts {
     if (info == null) {
       throw NeuTtsException(-1, 'voice "$voice" is not open');
     }
-    final port = ReceivePort();
-    final args = _StreamArgs(
-      backbonePath: _backbonePath,
-      decoderPath: _decoderPath,
-      dataDir: _dataDir,
-      voicePath: info.path,
-      voiceTranscript: info.transcript,
-      text: text,
-      language: language,
-      seed: seed,
-      sendPort: port.sendPort,
-      withWords: true,
-    );
-    Isolate.spawn(_streamEntry, args).then((isolate) {
-      _streamIsolate = isolate;
-    });
-    return _bridge(port, onWord: onWord);
+    return _workerStream(text,
+        voice: voice, info: info, language: language, seed: seed,
+        withWords: true, onWord: onWord);
   }
 
-  /// Streams PCM chunks as they are synthesized. Runs on a worker isolate
-  /// with its own model instance.
+  /// Streams PCM chunks as they are synthesized, on the worker isolate.
+  /// Cancelling the subscription stops synthesis (worker restarts).
   Stream<Float32List> synthesizeStream(String text,
       {required String voicePath,
       required String voiceTranscript,
       required String language,
       int seed = 0}) {
     _checkOpen();
-    final port = ReceivePort();
-    final args = _StreamArgs(
-      backbonePath: _backbonePath,
-      decoderPath: _decoderPath,
-      dataDir: _dataDir,
-      voicePath: voicePath,
-      voiceTranscript: voiceTranscript,
-      text: text,
-      language: language,
-      seed: seed,
-      sendPort: port.sendPort,
-    );
-    Isolate.spawn(_streamEntry, args).then((isolate) {
-      _streamIsolate = isolate;
-    });
-    // Simple bridge: forward port messages into a StreamController.
-    return _bridge(port);
+    final name = '__stream_${DateTime.now().microsecondsSinceEpoch}';
+    final info = (path: voicePath, transcript: voiceTranscript, language: language);
+    _voiceInfo[name] = info;
+    return _workerStream(text,
+        voice: name, info: info, language: language, seed: seed,
+        withWords: false);
   }
 
-  Isolate? _streamIsolate;
-
-  Stream<Float32List> _bridge(ReceivePort port,
-      {void Function(WordTiming)? onWord}) async* {
-    await for (final message in port) {
-      if (message is Float32List) {
-        yield message;
-      } else if (message is List && message.first == 'word') {
-        onWord?.call(WordTiming(message[1] as String,
-            (message[2] as num).toDouble(), (message[3] as num).toDouble()));
-      } else if (message is List && message.first == 'error') {
-        throw NeuTtsException(message[1] as int, message[2] as String);
-      } else if (message == 'done') {
-        break;
-      }
-    }
-    port.close();
-    _streamIsolate?.kill(priority: Isolate.immediate);
-    _streamIsolate = null;
+  Stream<Float32List> _workerStream(String text,
+      {required String voice,
+      required ({String path, String transcript, String language}) info,
+      required String language,
+      required int seed,
+      required bool withWords,
+      void Function(WordTiming)? onWord}) {
+    late StreamController<Float32List> controller;
+    var cancelled = false;
+    controller = StreamController<Float32List>(
+      onListen: () async {
+        try {
+          final worker = await _ensureWorker();
+          if (cancelled) return;
+          await worker.stream(
+            {
+              'voice': voice, 'path': info.path,
+              'transcript': info.transcript, 'voiceLanguage': info.language,
+              'text': text, 'language': language, 'seed': seed,
+              'withWords': withWords,
+            },
+            onChunk: (chunk) {
+              if (!controller.isClosed) controller.add(chunk);
+            },
+            onWord: onWord,
+          );
+          if (!controller.isClosed) await controller.close();
+        } catch (e) {
+          if (!controller.isClosed) {
+            controller.addError(e);
+            await controller.close();
+          }
+        }
+      },
+      onCancel: () {
+        // The worker is busy inside the native call and cannot read a
+        // cancel message; killing it is the stop. It restarts lazily
+        // and reopens voices from the registry on next use.
+        cancelled = true;
+        _killWorker();
+      },
+    );
+    return controller.stream;
   }
 
   void close() {
     if (_closed) return;
     _closed = true;
+    _killWorker();
     for (final v in _voices.values) {
       _bindings.voiceClose(v);
     }
@@ -492,103 +623,270 @@ class NeuTts {
   }
 }
 
-class _StreamArgs {
-  const _StreamArgs({
-    required this.backbonePath,
-    required this.decoderPath,
-    required this.dataDir,
-    required this.voicePath,
-    required this.voiceTranscript,
-    required this.text,
-    required this.language,
-    required this.seed,
-    required this.sendPort,
-    this.withWords = false,
-  });
-  final String backbonePath;
-  final String decoderPath;
-  final String? dataDir;
-  final String voicePath;
-  final String voiceTranscript;
-  final String text;
-  final String language;
-  final int seed;
-  final SendPort sendPort;
-  final bool withWords;
-}
 
-void _streamEntry(_StreamArgs args) {
-  final send = args.sendPort;
-  NeuTts? tts;
-  try {
-    tts = NeuTts.open(
-      backbonePath: args.backbonePath,
-      decoderPath: args.decoderPath,
-      dataDir: args.dataDir,
+/// Long-lived worker isolate owning the model and all voice handles.
+/// Every native pointer is created, used and freed inside this isolate;
+/// only plain data (paths, text, PCM, timings) crosses the port, so
+/// there is no cross-isolate handle ownership to get wrong.
+class _Worker {
+  _Worker._(this._isolate, this._send, this._replies);
+
+  final Isolate _isolate;
+  final SendPort _send;
+  final ReceivePort _replies;
+  int _nextId = 1;
+  final Map<int, Completer<Object?>> _pending = {};
+  final Map<int, void Function(Float32List)> _chunkSinks = {};
+  final Map<int, void Function(WordTiming)?> _wordSinks = {};
+  bool _dead = false;
+
+  static Future<_Worker> spawn({
+    required String backbonePath,
+    required String decoderPath,
+    required String? dataDir,
+    required int nThreads,
+    required Map<String, ({String path, String transcript, String language})>
+        voices,
+  }) async {
+    final replies = ReceivePort();
+    final isolate = await Isolate.spawn(
+      _workerEntry,
+      <Object?>[
+        replies.sendPort, backbonePath, decoderPath, dataDir, nThreads,
+        {
+          for (final e in voices.entries)
+            e.key: [e.value.path, e.value.transcript, e.value.language],
+        },
+      ],
+      debugName: 'flutter_neutts worker',
     );
-    tts.voiceOpen(
-      name: 'stream',
-      voicePath: args.voicePath,
-      transcript: args.voiceTranscript,
-      language: args.language,
-    );
-    final bindings = tts._bindings;
-    final textPtr = args.text.toNativeUtf8();
-    final langPtr = args.language.toNativeUtf8();
-    final callable = NativeCallable<NeuttsAudioCallbackNative>.isolateLocal(
-      (Pointer<Float> samples, int n, Pointer<Void> user) {
-        send.send(Float32List.fromList(samples.asTypedList(n)));
-        return 1;
-      },
-      exceptionalReturn: 0,
-    );
-    final wordCallable = args.withWords
-        ? NativeCallable<NeuttsWordCallbackNative>.isolateLocal(
-            (int index, Pointer<Utf8> text, double start, double end,
-                Pointer<Void> user) {
-              send.send(['word', text.toDartString(), start, end]);
-            },
-          )
-        : null;
-    try {
-      final status = wordCallable != null
-          ? bindings.synthesizeStreamWords(
-              tts._model,
-              tts._voice('stream'),
-              textPtr,
-              langPtr,
-              args.seed,
-              callable.nativeFunction,
-              wordCallable.nativeFunction,
-              nullptr,
-              nullptr,
-            )
-          : bindings.synthesizeStream(
-              tts._model,
-              tts._voice('stream'),
-              textPtr,
-              langPtr,
-              args.seed,
-              callable.nativeFunction,
-              nullptr,
-              nullptr,
-            );
-      if (status != 0) {
-        send.send(['error', status, bindings.lastError().toDartString()]);
+    final ready = Completer<SendPort>();
+    late _Worker worker;
+    replies.listen((message) {
+      if (message is SendPort) {
+        if (!ready.isCompleted) ready.complete(message);
         return;
       }
-    } finally {
-      callable.close();
-      wordCallable?.close();
-      calloc.free(textPtr);
-      calloc.free(langPtr);
-    }
-    send.send('done');
-  } on NeuTtsException catch (e) {
-    send.send(['error', e.status, e.message]);
-  } catch (e) {
-    send.send(['error', -1, e.toString()]);
-  } finally {
-    tts?.close();
+      if (message is List && message.length >= 2 && message[1] == 'fatal') {
+        if (!ready.isCompleted) {
+          ready.completeError(
+              NeuTtsException(message[2] as int, message[3] as String));
+        }
+        return;
+      }
+      worker._onMessage(message);
+    });
+    final send = await ready.future;
+    worker = _Worker._(isolate, send, replies);
+    return worker;
   }
+
+  void _onMessage(Object? message) {
+    if (message is! List || message.length < 2) return;
+    final id = message[0] as int;
+    switch (message[1]) {
+      case 'ok':
+        _pending.remove(id)?.complete(message[2]);
+      case 'error':
+        _pending.remove(id)?.completeError(
+            NeuTtsException(message[2] as int, message[3] as String));
+      case 'chunk':
+        _chunkSinks[id]?.call(message[2] as Float32List);
+      case 'word':
+        _wordSinks[id]?.call(WordTiming(message[2] as String,
+            (message[3] as num).toDouble(), (message[4] as num).toDouble()));
+    }
+  }
+
+  Future<Object?> request(String op, Map<String, Object?> args) {
+    if (_dead) {
+      return Future.error(NeuTtsException(-1, 'worker isolate stopped'));
+    }
+    final id = _nextId++;
+    final completer = Completer<Object?>();
+    _pending[id] = completer;
+    _send.send([id, op, args]);
+    return completer.future;
+  }
+
+  Future<void> stream(Map<String, Object?> args,
+      {required void Function(Float32List) onChunk,
+      void Function(WordTiming)? onWord}) async {
+    if (_dead) throw NeuTtsException(-1, 'worker isolate stopped');
+    final id = _nextId++;
+    final completer = Completer<Object?>();
+    _pending[id] = completer;
+    _chunkSinks[id] = onChunk;
+    _wordSinks[id] = onWord;
+    _send.send([id, 'stream', args]);
+    try {
+      await completer.future;
+    } finally {
+      _chunkSinks.remove(id);
+      _wordSinks.remove(id);
+    }
+  }
+
+  void kill() {
+    if (_dead) return;
+    _dead = true;
+    for (final c in _pending.values) {
+      if (!c.isCompleted) {
+        c.completeError(NeuTtsException(-1, 'synthesis stopped'));
+      }
+    }
+    _pending.clear();
+    _isolate.kill(priority: Isolate.immediate);
+    _replies.close();
+  }
+}
+
+void _workerEntry(List<Object?> init) {
+  final reply = init[0] as SendPort;
+  final inbox = ReceivePort();
+  NeuTts tts;
+  try {
+    tts = NeuTts.open(
+      backbonePath: init[1] as String,
+      decoderPath: init[2] as String,
+      dataDir: init[3] as String?,
+      nThreads: init[4] as int,
+    );
+  } on NeuTtsException catch (e) {
+    reply.send([0, 'fatal', e.status, e.message]);
+    return;
+  } catch (e) {
+    reply.send([0, 'fatal', -1, e.toString()]);
+    return;
+  }
+  // Voice registry: name -> (path, transcript, language). Handles are
+  // opened lazily inside this isolate and reopened if info changes.
+  final registry = <String, List<String>>{
+    for (final e in (init[5] as Map).entries)
+      e.key as String: (e.value as List).cast<String>(),
+  };
+
+  void ensureVoice(String name, String path, String transcript, String lang) {
+    final known = registry[name];
+    if (known != null &&
+        known[0] == path &&
+        known[1] == transcript &&
+        known[2] == lang &&
+        tts._voices.containsKey(name)) {
+      return;
+    }
+    registry[name] = [path, transcript, lang];
+    tts.voiceOpen(
+        name: name, voicePath: path, transcript: transcript, language: lang);
+  }
+
+  reply.send(inbox.sendPort);
+  inbox.listen((message) {
+    if (message is! List || message.length < 3) return;
+    final id = message[0] as int;
+    final op = message[1] as String;
+    final args = (message[2] as Map).cast<String, Object?>();
+    try {
+      switch (op) {
+        case 'supports':
+          reply.send([id, 'ok', tts.supportsLanguage(args['language'] as String)]);
+        case 'voiceOpen':
+          ensureVoice(args['voice'] as String, args['path'] as String,
+              args['transcript'] as String, args['language'] as String);
+          reply.send([id, 'ok', null]);
+        case 'synthesize':
+          ensureVoice(args['voice'] as String, args['path'] as String,
+              args['transcript'] as String, args['voiceLanguage'] as String);
+          if (args['withWords'] as bool) {
+            final r = tts.synthesizeWithWords(args['text'] as String,
+                voice: args['voice'] as String,
+                language: args['language'] as String,
+                seed: args['seed'] as int);
+            reply.send([
+              id, 'ok',
+              {
+                'pcm': r.pcm,
+                'words': [
+                  for (final w in r.words) [w.text, w.start, w.end],
+                ],
+              },
+            ]);
+          } else {
+            reply.send([
+              id, 'ok',
+              tts.synthesize(args['text'] as String,
+                  voice: args['voice'] as String,
+                  language: args['language'] as String,
+                  seed: args['seed'] as int),
+            ]);
+          }
+        case 'clone':
+          final warnings = tts.createVoice(
+            name: args['voice'] as String,
+            encoderPath: args['encoderPath'] as String,
+            samples: args['samples'] as Float32List,
+            sampleRate: args['sampleRate'] as int,
+            transcript: args['transcript'] as String,
+            language: args['language'] as String,
+            outVoicePath: args['outVoicePath'] as String,
+          );
+          registry[args['voice'] as String] = [
+            args['outVoicePath'] as String,
+            args['transcript'] as String,
+            args['language'] as String,
+          ];
+          reply.send([id, 'ok', warnings]);
+        case 'stream':
+          ensureVoice(args['voice'] as String, args['path'] as String,
+              args['transcript'] as String, args['voiceLanguage'] as String);
+          final bindings = tts._bindings;
+          final textPtr = (args['text'] as String).toNativeUtf8();
+          final langPtr = (args['language'] as String).toNativeUtf8();
+          final callable =
+              NativeCallable<NeuttsAudioCallbackNative>.isolateLocal(
+            (Pointer<Float> samples, int n, Pointer<Void> user) {
+              reply.send([id, 'chunk', Float32List.fromList(samples.asTypedList(n))]);
+              return 1;
+            },
+            exceptionalReturn: 0,
+          );
+          final wordCallable = (args['withWords'] as bool)
+              ? NativeCallable<NeuttsWordCallbackNative>.isolateLocal(
+                  (int index, Pointer<Utf8> text, double start, double end,
+                      Pointer<Void> user) {
+                    reply.send([id, 'word', text.toDartString(), start, end]);
+                  },
+                )
+              : null;
+          try {
+            final status = wordCallable != null
+                ? bindings.synthesizeStreamWords(
+                    tts._model, tts._voice(args['voice'] as String), textPtr,
+                    langPtr, args['seed'] as int, callable.nativeFunction,
+                    wordCallable.nativeFunction, nullptr, nullptr)
+                : bindings.synthesizeStream(
+                    tts._model, tts._voice(args['voice'] as String), textPtr,
+                    langPtr, args['seed'] as int, callable.nativeFunction,
+                    nullptr, nullptr);
+            if (status != 0) {
+              reply.send(
+                  [id, 'error', status, bindings.lastError().toDartString()]);
+            } else {
+              reply.send([id, 'ok', null]);
+            }
+          } finally {
+            callable.close();
+            wordCallable?.close();
+            calloc.free(textPtr);
+            calloc.free(langPtr);
+          }
+        default:
+          reply.send([id, 'error', -1, 'unknown worker op $op']);
+      }
+    } on NeuTtsException catch (e) {
+      reply.send([id, 'error', e.status, e.message]);
+    } catch (e) {
+      reply.send([id, 'error', -1, e.toString()]);
+    }
+  });
 }

@@ -20,8 +20,6 @@
 //   the UI can hold its high-water mark instead of jumping back).
 import 'dart:async';
 import 'dart:io';
-import 'dart:isolate';
-import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_neutts/flutter_neutts.dart';
@@ -309,14 +307,15 @@ class ExampleFiles {
     await part.rename(target.path);
   }
 
-  Future<NeuTts> openTts() async => NeuTts.open(
+  /// Opens on the plugin worker isolate: model load never blocks UI.
+  Future<NeuTts> openTts() async => NeuTts.openAsync(
         backbonePath: '$modelDir/neutts-backbone-q8_0.gguf',
         decoderPath: '$modelDir/neutts-decoder-q8_0.gguf',
         dataDir: await NeuTts.bundledDataDir(),
       );
 
   Future<void> openVoice(NeuTts tts, VoiceDef voice) async {
-    tts.voiceOpen(
+    await tts.voiceOpenAsync(
       name: voice.name,
       voicePath: '$modelDir/voices/${voice.name}.mtv',
       transcript: voice.transcript,
@@ -326,91 +325,6 @@ class ExampleFiles {
 
   String get clonedVoicePath => '$modelDir/voices/cloned.mtv';
 
-  /// Clones from [samples] on a worker isolate; returns warning bits.
-  /// The .mtv lands at [clonedVoicePath] for later voiceOpen.
-  Future<int> cloneVoice({
-    required Float32List samples,
-    required int sampleRate,
-    required String transcript,
-    required String language,
-  }) async {
-    final dir = modelDir!;
-    final dataDir = await NeuTts.bundledDataDir();
-    return Isolate.run(() {
-      final tts = NeuTts.open(
-        backbonePath: '$dir/neutts-backbone-q8_0.gguf',
-        decoderPath: '$dir/neutts-decoder-q8_0.gguf',
-        dataDir: dataDir,
-      );
-      try {
-        return tts.createVoice(
-          name: 'cloned',
-          encoderPath: '$dir/${encoderFile.localName}',
-          samples: samples,
-          sampleRate: sampleRate,
-          transcript: transcript,
-          language: language,
-          outVoicePath: '$dir/voices/cloned.mtv',
-        );
-      } finally {
-        tts.close();
-      }
-    });
-  }
-
-  Future<SynthesisResult> synthWithWords({
-    required String voiceName,
-    required String voicePath,
-    required String voiceTranscript,
-    required String language,
-    required String text,
-  }) async {
-    final dir = modelDir!;
-    final dataDir = await NeuTts.bundledDataDir();
-    return Isolate.run(() {
-      final tts = NeuTts.open(
-        backbonePath: '$dir/neutts-backbone-q8_0.gguf',
-        decoderPath: '$dir/neutts-decoder-q8_0.gguf',
-        dataDir: dataDir,
-      );
-      try {
-        tts.voiceOpen(
-          name: voiceName,
-          voicePath: voicePath,
-          transcript: voiceTranscript,
-          language: language,
-        );
-        return tts.synthesizeWithWords(text,
-            voice: voiceName, language: language);
-      } finally {
-        tts.close();
-      }
-    });
-  }
-
-  Future<Float32List> synthWhole(
-      VoiceDef voice, String language, String text) async {
-    final dir = modelDir!;
-    final dataDir = await NeuTts.bundledDataDir();
-    return Isolate.run(() {
-      final tts = NeuTts.open(
-        backbonePath: '$dir/neutts-backbone-q8_0.gguf',
-        decoderPath: '$dir/neutts-decoder-q8_0.gguf',
-        dataDir: dataDir,
-      );
-      try {
-        tts.voiceOpen(
-          name: voice.name,
-          voicePath: '$dir/voices/${voice.name}.mtv',
-          transcript: voice.transcript,
-          language: voice.language,
-        );
-        return tts.synthesize(text, voice: voice.name, language: language);
-      } finally {
-        tts.close();
-      }
-    });
-  }
 }
 
 class _InFlight {

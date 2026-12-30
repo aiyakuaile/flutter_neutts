@@ -63,10 +63,11 @@ tts.voiceOpen(
   language: 'zh',
 );
 
-// Whole utterance (blocking; use a worker isolate for long text):
+// Whole utterance (blocking; prefer the async APIs below on a UI
+// isolate):
 final pcm = tts.synthesize('你好，我是 V仔。', voice: 'lin', language: 'zh');
 
-// Or streaming chunks on a worker isolate:
+// Or streaming chunks (worker isolate, UI stays free):
 await for (final chunk in tts.synthesizeStream(
   '你好，我是 V仔，今天想看点什么？',
   voicePath: '$modelDir/voices/lin.mtv',
@@ -80,6 +81,15 @@ tts.close();
 ```
 
 One call speaks at most 30 seconds; split longer text at sentences.
+
+**Non-blocking use (recommended in apps):** `NeuTts.openAsync(...)`
+opens the model on a dedicated worker isolate that owns the model and
+voice handles; `voiceOpenAsync`, `synthesizeAsync`,
+`synthesizeStreamByVoice`, `synthesizeWithWordsAsync` and
+`createVoiceAsync` then never block the UI isolate. Cancelling a
+stream subscription stops synthesis (the worker restarts lazily and
+voices reopen). The synchronous APIs above remain for worker-isolate
+or CLI use and throw on an `openAsync` instance.
 
 ### Word timings
 
@@ -196,12 +206,13 @@ final pcm = await tts.synthesizeAsync('你好，我是 V仔。',
   file (e.g. the cloning encoder) into the cache.
   The text front-end data (including Chinese) is embedded in the WASM
   module. Japanese is not in the web build (107 MB dictionary).
-- **Multi-threading needs cross-origin isolation.** Serve the page with
-  `Cross-Origin-Opener-Policy: same-origin` and
-  `Cross-Origin-Embedder-Policy: require-corp` and the threaded build is
-  used automatically (`tts.threaded == true`). Without those headers
-  the single-threaded build runs instead — it works, just slower.
-  `flutter run -d chrome` does not set the headers.
+- **The engine runs in a Web Worker** (`tts.threaded == true`), so
+  opening, synthesis and cloning never block the page; cancelling a
+  stream terminates and lazily restarts the worker. The
+  single-threaded engine build runs inside the worker (the
+  multi-threaded pair would need COOP/COEP plus cross-origin pthread
+  workers). If Workers are unavailable (strict CSP), the engine falls
+  back to the main thread and synthesis blocks the page.
 - **WASM SIMD is required** (all modern browsers).
 - **Downloads need CORS.** Browsers only fetch cross-origin files from
   hosts sending `Access-Control-Allow-Origin`. huggingface.co (and its
@@ -212,7 +223,7 @@ final pcm = await tts.synthesizeAsync('你好，我是 V仔。',
   (`oddmeta/neutts-mini-1-q8-0`, the three GGUF files, hashes identical
   to the HF mirror; no voice files) is fast in mainland China, but its
   large-file responses were observed without CORS headers, so the
-  example tries ModelScope first and falls back to huggingface.co;
+  the example uses the original huggingface.co URLs on web, no mirrors;
   voices always come from huggingface.co. The engine
   files default to this repo's GitHub Pages mirror of the Release
   assets (`https://aiyakuaile.github.io/flutter_neutts/v<version>/`,
