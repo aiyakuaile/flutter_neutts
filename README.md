@@ -147,8 +147,9 @@ flutter run          # Android, iOS, macOS, Windows, Linux, or: flutter run -d c
 ```
 
 Tap **Download model** first (about 80 MB from a community mirror, verified
-against pinned SHA256 digests; native tries hf-mirror with official-host
-fallback, web uses huggingface.co only — see the CORS note under "Web"), then
+against pinned SHA256 digests; GGUF files try ModelScope first, then
+hf-mirror/huggingface.co on native and huggingface.co on web — see the
+CORS note under "Web"), then
 pick a voice and synthesize. Note the example collects streamed chunks and
 plays them at the end while showing first-chunk latency; a production app
 would feed chunks into a PCM stream player as they arrive.
@@ -195,7 +196,12 @@ final pcm = await tts.synthesizeAsync('你好，我是 V仔。',
   CDN) and GitHub Pages do; **hf-mirror and GitHub Release assets do
   not** — pointing web downloads at either fails with
   `TypeError: Failed to fetch`. So on web, download the model from
-  huggingface.co (the example does), not via hf-mirror. The engine
+  huggingface.co, not via hf-mirror. ModelScope
+  (`oddmeta/neutts-mini-1-q8-0`, the three GGUF files, hashes identical
+  to the HF mirror; no voice files) is fast in mainland China, but its
+  large-file responses were observed without CORS headers, so the
+  example tries ModelScope first and falls back to huggingface.co;
+  voices always come from huggingface.co. The engine
   files default to this repo's GitHub Pages mirror of the Release
   assets (`https://aiyakuaile.github.io/flutter_neutts/v<version>/`,
   first shipped in v0.2.0). Pass `wasmBaseUrl` to `openWeb` to self-host
@@ -224,6 +230,8 @@ for example:
 - `https://huggingface.co/exoplanet/neutts-mini-1`
 - `https://huggingface.co/Kiyowwu/neuvoice-models`
 - `https://huggingface.co/lunahr/neutts-mini-1-ungated`
+- `https://modelscope.cn/models/oddmeta/neutts-mini-1-q8-0` (GGUF files
+  only, no voices; fast in mainland China)
 
 Files needed for synthesis with built-in voices:
 
