@@ -31,9 +31,10 @@ jobs:
         include:
           - platform: android-arm64
             os: ubuntu-latest
-          - platform: ios
-            os: macos-latest
-          - platform: macos
+          # One Apple job builds every slice and packages both the ios
+          # and macos tarballs: two macOS jobs queue behind each other
+          # and the second gets cancelled after ~15 minutes queued.
+          - platform: apple
             os: macos-latest
           - platform: windows-x64
             os: windows-latest
@@ -83,19 +84,15 @@ jobs:
           cp -R licenses "$GITHUB_WORKSPACE/pkg/" 2>/dev/null || true
 
       # ---------- Apple ----------
-      - name: Build Apple (${{ matrix.platform }})
-        if: matrix.platform == 'ios' || matrix.platform == 'macos'
+      - name: Build Apple (ios + ios-sim + macos)
+        if: matrix.platform == 'apple'
         shell: bash
         env:
           # No usage reporting endpoint in our builds.
           NEUTTS_TELEMETRY_URL: ""
         run: |
           cd neutts-upstream/runtime
-          if [ "${{ matrix.platform }}" = "ios" ]; then
-            scripts/build_apple.sh --slices "ios ios-sim" --out "$GITHUB_WORKSPACE/dist/apple"
-          else
-            scripts/build_apple.sh --slices "macos" --out "$GITHUB_WORKSPACE/dist/apple"
-          fi
+          scripts/build_apple.sh --slices "ios ios-sim macos" --out "$GITHUB_WORKSPACE/dist/apple"
           mkdir -p "$GITHUB_WORKSPACE/pkg"
           # NeuTTS.xcframework carries the neutts-data folder inside each slice.
           cp -R "$GITHUB_WORKSPACE/dist/apple/NeuTTS.xcframework" "$GITHUB_WORKSPACE/pkg/"
@@ -140,7 +137,13 @@ jobs:
           # Relative paths only: on Windows $GITHUB_WORKSPACE contains a
           # drive-letter colon, which tar reads as a remote host.
           cd pkg
-          tar -czf "../flutter_neutts-${{ steps.ver.outputs.version }}-${{ matrix.platform }}.tar.gz" .
+          if [ "${{ matrix.platform }}" = "apple" ]; then
+            # Same all-slice xcframework serves both podspecs.
+            tar -czf "../flutter_neutts-${{ steps.ver.outputs.version }}-ios.tar.gz" .
+            tar -czf "../flutter_neutts-${{ steps.ver.outputs.version }}-macos.tar.gz" .
+          else
+            tar -czf "../flutter_neutts-${{ steps.ver.outputs.version }}-${{ matrix.platform }}.tar.gz" .
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
