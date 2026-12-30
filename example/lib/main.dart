@@ -270,7 +270,13 @@ class _HomePageState extends State<HomePage> {
       for (final f in files) {
         final ok = await _downloadOne(f,
             stateKey: f.localName == 'engine' ? 'engine' : null);
-        if (!ok) failed.add(f.localName);
+        if (!ok) {
+          failed.add(f.localName);
+          // Web rows share the openWeb chain: if the engine/model
+          // chain failed, later rows would fail with the identical
+          // error. Stop instead of stamping it on every row.
+          if (kIsWeb) break;
+        }
       }
       _status = failed.isEmpty
           ? 'download complete, SHA256 verified'
