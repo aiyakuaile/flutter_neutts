@@ -63,7 +63,7 @@ jobs:
           test "$(find "$out/neutts-data" -type f | wc -l)" -ge 8
 
   macos:
-    runs-on: macos-15
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -82,7 +82,7 @@ jobs:
           find "$app" -name 'zh_g2p.bin' | grep .
 
   ios:
-    runs-on: macos-15
+    runs-on: macos-14
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
