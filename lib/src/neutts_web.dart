@@ -109,11 +109,14 @@ class NeuTts {
     // Fetch engine + model in parallel, reporting combined progress.
     var done = 0;
     var total = 0;
-    void report(String label) =>
-        onProgress?.call(total == 0 ? 0 : done / total, label);
+    final countedTotals = <String>{};
+    void report(String label) => onProgress?.call(
+        total == 0 ? 0 : (done / total).clamp(0.0, 1.0), label);
     Future<Uint8List> fetch(String url, String label) =>
         _fetchCached(url, onBytes: (received, length) {
-          if (length > 0 && total == 0) total = length;
+          // Each file's Content-Length counts once toward the combined
+          // total; done accumulates across all parallel fetches.
+          if (length > 0 && countedTotals.add(url)) total += length;
           done += received;
           report(label);
         });
@@ -308,7 +311,9 @@ class NeuTts {
     final bytes = encoderBytes ??
         await _fetchCached(encoderUrl!, onBytes: (received, total) {
           receivedTotal += received;
-          onProgress?.call(total == 0 ? 0 : receivedTotal / total, 'encoder');
+          onProgress?.call(
+              total == 0 ? 0 : (receivedTotal / total).clamp(0.0, 1.0),
+              'encoder');
         });
     _writeFile('/model/encoder.gguf', bytes);
     final outPath = '/voices/$name.mtv';

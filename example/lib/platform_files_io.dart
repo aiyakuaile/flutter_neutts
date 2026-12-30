@@ -22,8 +22,8 @@ class ExampleFiles {
   List<RemoteFile> get allFiles => [
         ...modelFiles,
         for (final v in voiceDefs)
-          RemoteFile(
-              'voices/${v.name}.mtv', 'voices/${v.name}.mtv', v.sha256, 0),
+          RemoteFile('voices/${v.name}.mtv', 'voices/${v.name}.mtv', v.sha256,
+              v.bytes),
       ];
 
   Future<bool> fileOk(RemoteFile f) async {
@@ -55,9 +55,14 @@ class ExampleFiles {
         doneBytes += f.bytes;
         continue;
       }
-      onProgress(totalBytes > 0 ? doneBytes / totalBytes : null, f.localName);
+      onProgress(
+          totalBytes > 0 ? (doneBytes / totalBytes).clamp(0.0, 1.0) : null,
+          f.localName);
       await _downloadFile(f, (received) {
-        onProgress(totalBytes > 0 ? (doneBytes + received) / totalBytes : null,
+        onProgress(
+            totalBytes > 0
+                ? ((doneBytes + received) / totalBytes).clamp(0.0, 1.0)
+                : null,
             f.localName);
       });
       if (!await fileOk(f)) {
@@ -131,7 +136,8 @@ class ExampleFiles {
       void Function(double? progress, String label) onProgress) async {
     if (await checkEncoder()) return;
     await _downloadFile(encoderFile, (received) {
-      onProgress(received / encoderFile.bytes, encoderFile.localName);
+      onProgress((received / encoderFile.bytes).clamp(0.0, 1.0),
+          encoderFile.localName);
     });
     if (!await fileOk(encoderFile)) {
       throw Exception('SHA256 mismatch for ${encoderFile.localName}');

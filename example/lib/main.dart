@@ -606,7 +606,7 @@ class _HomePageState extends State<HomePage> {
               LinearProgressIndicator(value: _downloadProgress),
               const SizedBox(height: 4),
               Text('$_downloadLabel '
-                  '${((_downloadProgress ?? 0) * 100).toStringAsFixed(0)}%'),
+                  '${((_downloadProgress ?? 0).clamp(0.0, 1.0) * 100).toStringAsFixed(0)}%'),
             ],
             const SizedBox(height: 8),
             FilledButton.icon(

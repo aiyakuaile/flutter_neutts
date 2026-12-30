@@ -47,31 +47,35 @@ const modelFiles = [
 /// voice recording (from upstream `voices.json`). A voice speaks best in
 /// its own language but can read other languages.
 class VoiceDef {
-  const VoiceDef(this.name, this.language, this.transcript, this.sha256);
+  const VoiceDef(
+      this.name, this.language, this.transcript, this.sha256, this.bytes);
   final String name;
   final String language;
   final String transcript;
   final String sha256;
+
+  /// .mtv size on the mirror (for download progress totals).
+  final int bytes;
 }
 
 const voiceDefs = [
   VoiceDef('wei', 'zh', '原子如此微小,以至于这句话末尾的句号处可以',
-      'cc5b07399c4ed3b24f3c9be91e3d8d4f5c045bae2b9ea690cff7417f5181c1f8'),
+      'cc5b07399c4ed3b24f3c9be91e3d8d4f5c045bae2b9ea690cff7417f5181c1f8', 88508),
   VoiceDef('mei', 'zh', '薄墙不可能长时间抵抗得住一次坚决的',
-      'e590e90b3300548838bf66dbe6608e39f7bdaa089818bafce715e20631640819'),
+      'e590e90b3300548838bf66dbe6608e39f7bdaa089818bafce715e20631640819', 92596),
   VoiceDef('hao', 'zh', '土耳其三面环海：西面是爱琴海，北面是黑海',
-      'e1fb0ef28716c666ef4045e305dd881201281306b2199ef347f812a3a5d45b00'),
+      'e1fb0ef28716c666ef4045e305dd881201281306b2199ef347f812a3a5d45b00', 98748),
   VoiceDef(
       'amelia',
       'en',
       'It is part of the National Underground Railroad Network',
-      '70269ae8443989c559e65ff56c9d2e30bc9dd5f64bd411f4cc375f782011a48e'),
+      '70269ae8443989c559e65ff56c9d2e30bc9dd5f64bd411f4cc375f782011a48e', 88376),
   VoiceDef('camille', 'fr', 'Il peut être tiré en fil fin, qui peut être tordu',
-      '40803ece455a4b124c60212cee381cecb121b52a790bd5ebd4b898ee49b962a0'),
+      '40803ece455a4b124c60212cee381cecb121b52a790bd5ebd4b898ee49b962a0', 80180),
   VoiceDef('haruka', 'ja', 'この共鳴では、磁場と電波の作用で',
-      'a36b4389780693d10860b75aa97248b5e6412c4f551c194b96542c496ab1165d'),
+      'a36b4389780693d10860b75aa97248b5e6412c4f551c194b96542c496ab1165d', 96592),
   VoiceDef('minji', 'ko', '잠수함은 물밑에서 움직이도록 설계된 배이며,',
-      '1a80ca5b32a7c29dd18b892be07ab21c6abacbcdab50291b67402de67fdfa1b7'),
+      '1a80ca5b32a7c29dd18b892be07ab21c6abacbcdab50291b67402de67fdfa1b7', 90376),
 ];
 
 /// Voice-cloning encoder (~49 MB), only needed to create a voice;
