@@ -1,0 +1,40 @@
+name: Example web to Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "example/**"
+      - "lib/**"
+      - "pubspec.yaml"
+      - ".github/workflows/example-web-pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  deploy-example-web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Build example web
+        working-directory: example
+        run: |
+          flutter pub get
+          flutter build web --release --base-href /flutter_neutts/example/
+      - name: Publish to gh-pages/example
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git fetch origin gh-pages
+          git worktree add /tmp/gh-pages origin/gh-pages
+          rm -rf /tmp/gh-pages/example
+          cp -r example/build/web /tmp/gh-pages/example
+          cd /tmp/gh-pages
+          git add example
+          git commit -m "Deploy example web from ${GITHUB_SHA}" || echo "no changes"
+          git push origin HEAD:gh-pages
