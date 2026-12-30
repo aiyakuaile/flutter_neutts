@@ -53,5 +53,36 @@ class NeuTts {
   Stream<Float32List> synthesizeStreamByVoice(String text,
           {required String voice, required String language, int seed = 0}) =>
       throw UnsupportedError('unsupported platform');
+  int createVoice(
+          {required String name,
+          required String encoderPath,
+          required Float32List samples,
+          required int sampleRate,
+          required String transcript,
+          required String language,
+          required String outVoicePath}) =>
+      throw UnsupportedError('unsupported platform');
+  Future<({int warnings, Uint8List voiceBytes})> createVoiceWeb(
+          {required String name,
+          String? encoderUrl,
+          Uint8List? encoderBytes,
+          required Float32List samples,
+          required int sampleRate,
+          required String transcript,
+          required String language,
+          NeuTtsDownloadProgress? onProgress}) =>
+      throw UnsupportedError('unsupported platform');
+  SynthesisResult synthesizeWithWords(String text,
+          {required String voice, required String language, int seed = 0}) =>
+      throw UnsupportedError('unsupported platform');
+  Future<SynthesisResult> synthesizeWithWordsAsync(String text,
+          {required String voice, required String language, int seed = 0}) =>
+      throw UnsupportedError('unsupported platform');
+  Stream<Float32List> synthesizeStreamWithWords(String text,
+          {required String voice,
+          required String language,
+          int seed = 0,
+          required void Function(WordTiming) onWord}) =>
+      throw UnsupportedError('unsupported platform');
   void close() {}
 }

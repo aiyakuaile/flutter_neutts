@@ -4,7 +4,8 @@
 // (about 80 MB from a community mirror, SHA256-verified), then synthesize.
 // Everything the plugin can do is exercised here: model download/check,
 // voice selection, whole-utterance synthesis, streaming synthesis,
-// language support query, library version, stop/interrupt.
+// voice cloning from a recording, word-timing highlight, language
+// support query, library version, stop/interrupt.
 import 'dart:async';
 import 'dart:typed_data';
 
@@ -13,6 +14,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 // ignore: deprecated_member_use -- material_ui split not in older Flutter
 import 'package:flutter/material.dart';
 import 'package:flutter_neutts/flutter_neutts.dart';
+import 'package:record/record.dart';
 
 import 'model_defs.dart';
 import 'platform_files.dart';
@@ -30,8 +32,7 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   final _player = AudioPlayer();
-  final _textController =
-      TextEditingController(text: '你好，我是 V仔，今天想看点什么？');
+  final _textController = TextEditingController(text: '你好，我是 V仔，今天想看点什么？');
 
   final _files = ExampleFiles();
   final Set<String> _openVoices = {};
@@ -52,6 +53,25 @@ class _HomePageState extends State<HomePage> {
   String _metrics = '';
   StreamSubscription<Float32List>? _streamSub;
 
+  // Voice cloning.
+  final _recorder = AudioRecorder();
+  final _cloneTextController =
+      TextEditingController(text: '今天天气不错，我们一起去看场电影吧。');
+  bool _recording = false;
+  int _recordSeconds = 0;
+  Timer? _recordTimer;
+  final BytesBuilder _recordPcm = BytesBuilder();
+  StreamSubscription<Uint8List>? _recordSub;
+  Float32List? _recordedSamples;
+  static const int _recordSampleRate = 16000;
+  bool _clonedReady = false;
+  String _cloneStatus = 'not cloned yet';
+
+  // Word-timing highlight.
+  List<WordTiming> _words = const [];
+  int _highlightWord = -1;
+  Timer? _highlightTimer;
+
   @override
   void initState() {
     super.initState();
@@ -61,8 +81,13 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _streamSub?.cancel();
+    _recordSub?.cancel();
+    _recordTimer?.cancel();
+    _highlightTimer?.cancel();
+    _recorder.dispose();
     _player.dispose();
     _textController.dispose();
+    _cloneTextController.dispose();
     _tts?.close();
     super.dispose();
   }
@@ -82,7 +107,8 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _checkModel() async {
     if (kIsWeb) {
-      _status = _modelReady ? 'model ready (browser cache)' : 'model not downloaded';
+      _status =
+          _modelReady ? 'model ready (browser cache)' : 'model not downloaded';
     } else {
       _modelReady = await _files.checkModel();
       _status = _modelReady ? 'model ready' : 'model not downloaded';
@@ -203,8 +229,7 @@ class _HomePageState extends State<HomePage> {
         pcm = await tts.synthesizeAsync(_textController.text,
             voice: _voice.name, language: _language);
       } else {
-        pcm = await _files.synthWhole(
-            _voice, _language, _textController.text);
+        pcm = await _files.synthWhole(_voice, _language, _textController.text);
       }
       sw.stop();
       await _playPcm(pcm);
@@ -281,9 +306,207 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  /// Synthesis with word timings; playback highlights each word.
+  Future<void> _speakWithWords() async {
+    if (_busy || !_modelReady) return;
+    setState(() {
+      _busy = true;
+      _status = 'synthesizing (with word timings)...';
+      _metrics = '';
+      _words = const [];
+      _highlightWord = -1;
+    });
+    final sw = Stopwatch()..start();
+    try {
+      final SynthesisResult result;
+      if (kIsWeb) {
+        final tts = await _ensureTts();
+        await _ensureVoice(tts, _voice);
+        result = await tts.synthesizeWithWordsAsync(_textController.text,
+            voice: _voice.name, language: _language);
+      } else {
+        result = await _files.synthWithWords(
+          voiceName: _voice.name,
+          voicePath: '${_files.modelDir}/voices/${_voice.name}.mtv',
+          voiceTranscript: _voice.transcript,
+          language: _language,
+          text: _textController.text,
+        );
+      }
+      sw.stop();
+      setState(() => _words = result.words);
+      await _playPcm(result.pcm);
+      _startHighlight(result.words);
+      final audioSec = result.pcm.length / NeuTts.sampleRate;
+      _metrics = 'synth ${sw.elapsedMilliseconds} ms, '
+          'audio ${audioSec.toStringAsFixed(2)} s, '
+          '${result.words.length} words';
+      _status = 'playing (word highlight)';
+    } catch (e) {
+      _status = 'error: $e';
+    } finally {
+      _busy = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  void _startHighlight(List<WordTiming> words) {
+    _highlightTimer?.cancel();
+    final started = DateTime.now();
+    _highlightTimer = Timer.periodic(const Duration(milliseconds: 50), (_) {
+      final t = DateTime.now().difference(started).inMilliseconds / 1000;
+      var index = -1;
+      for (var i = 0; i < words.length; i++) {
+        if (t >= words[i].start && t < words[i].end) {
+          index = i;
+          break;
+        }
+      }
+      if (index != _highlightWord && mounted) {
+        setState(() => _highlightWord = index);
+      }
+      if (words.isNotEmpty && t > words.last.end + 0.5) {
+        _highlightTimer?.cancel();
+        if (mounted) setState(() => _highlightWord = -1);
+      }
+    });
+  }
+
+  Future<void> _toggleRecord() async {
+    if (_recording) {
+      await _recordSub?.cancel();
+      _recordSub = null;
+      await _recorder.stop();
+      _recordTimer?.cancel();
+      final bytes = _recordPcm.takeBytes();
+      final view = ByteData.sublistView(bytes);
+      final samples = Float32List(bytes.length ~/ 2);
+      for (var i = 0; i < samples.length; i++) {
+        samples[i] = view.getInt16(i * 2, Endian.little) / 32768;
+      }
+      setState(() {
+        _recording = false;
+        _recordedSamples = samples;
+        _cloneStatus = 'recorded '
+            '${(samples.length / _recordSampleRate).toStringAsFixed(1)} s; '
+            'tap Clone voice';
+      });
+      return;
+    }
+    if (!await _recorder.hasPermission()) {
+      setState(() => _cloneStatus = 'microphone permission denied');
+      return;
+    }
+    _recordPcm.clear();
+    final stream = await _recorder.startStream(const RecordConfig(
+      encoder: AudioEncoder.pcm16bits,
+      sampleRate: _recordSampleRate,
+      numChannels: 1,
+    ));
+    _recordSub = stream.listen(_recordPcm.add);
+    setState(() {
+      _recording = true;
+      _recordSeconds = 0;
+      _recordedSamples = null;
+      _cloneStatus = 'recording... read the sentence aloud (5-8 s best)';
+    });
+    _recordTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() => _recordSeconds++);
+      if (_recordSeconds >= 20) _toggleRecord();
+    });
+  }
+
+  Future<void> _cloneVoice() async {
+    final samples = _recordedSamples;
+    if (_busy || !_modelReady || samples == null) return;
+    setState(() {
+      _busy = true;
+      _cloneStatus = 'downloading encoder (~49 MB) if needed...';
+    });
+    try {
+      final int warnings;
+      if (kIsWeb) {
+        final tts = await _ensureTts();
+        final result = await tts.createVoiceWeb(
+          name: 'cloned',
+          encoderUrl: _mirrorUrl(encoderFile.remotePath),
+          samples: samples,
+          sampleRate: _recordSampleRate,
+          transcript: _cloneTextController.text,
+          language: _language,
+          onProgress: (fraction, label) {
+            if (mounted) {
+              setState(() => _cloneStatus =
+                  'downloading $label ${(fraction * 100).toStringAsFixed(0)}%');
+            }
+          },
+        );
+        warnings = result.warnings;
+        _openVoices.add('cloned');
+      } else {
+        await _files.downloadEncoder((progress, label) {
+          if (mounted) {
+            setState(() => _cloneStatus =
+                'downloading $label ${((progress ?? 0) * 100).toStringAsFixed(0)}%');
+          }
+        });
+        if (mounted) setState(() => _cloneStatus = 'cloning...');
+        warnings = await _files.cloneVoice(
+          samples: samples,
+          sampleRate: _recordSampleRate,
+          transcript: _cloneTextController.text,
+          language: _language,
+        );
+        final tts = await _ensureTts();
+        tts.voiceOpen(
+          name: 'cloned',
+          voicePath: _files.clonedVoicePath,
+          transcript: _cloneTextController.text,
+          language: _language,
+        );
+        _openVoices.add('cloned');
+      }
+      final notes = VoiceCloneWarning.describe(warnings);
+      setState(() {
+        _clonedReady = true;
+        _cloneStatus = notes.isEmpty
+            ? 'cloned voice ready'
+            : 'cloned voice ready (warnings: ${notes.join('; ')})';
+      });
+    } catch (e) {
+      setState(() => _cloneStatus = 'clone failed: $e');
+    } finally {
+      _busy = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _speakCloned() async {
+    if (_busy || !_clonedReady) return;
+    setState(() {
+      _busy = true;
+      _status = 'synthesizing (cloned voice)...';
+    });
+    try {
+      final tts = await _ensureTts();
+      final pcm = await tts.synthesizeAsync(_textController.text,
+          voice: 'cloned', language: _language);
+      await _playPcm(pcm);
+      _status = 'playing (cloned voice)';
+    } catch (e) {
+      _status = 'error: $e';
+    } finally {
+      _busy = false;
+      if (mounted) setState(() {});
+    }
+  }
+
   Future<void> _stop() async {
     await _streamSub?.cancel();
     _streamSub = null;
+    _highlightTimer?.cancel();
+    _highlightWord = -1;
     await _player.stop();
     setState(() {
       _busy = false;
@@ -333,7 +556,9 @@ class _HomePageState extends State<HomePage> {
         children: [
           _section('Model', [
             Text(_modelReady
-                ? kIsWeb ? 'Downloaded and cached in the browser' : 'Downloaded and SHA256-verified in ${_files.modelDir}'
+                ? kIsWeb
+                    ? 'Downloaded and cached in the browser'
+                    : 'Downloaded and SHA256-verified in ${_files.modelDir}'
                 : 'Not downloaded yet (about 80 MB)'),
             if (_downloading) ...[
               const SizedBox(height: 8),
@@ -403,6 +628,11 @@ class _HomePageState extends State<HomePage> {
                 icon: const Icon(Icons.stream),
                 label: const Text('Streaming'),
               ),
+              FilledButton.icon(
+                onPressed: (_busy || !_modelReady) ? null : _speakWithWords,
+                icon: const Icon(Icons.subtitles),
+                label: const Text('Word timings'),
+              ),
               OutlinedButton.icon(
                 onPressed: _stop,
                 icon: const Icon(Icons.stop),
@@ -413,6 +643,59 @@ class _HomePageState extends State<HomePage> {
               const SizedBox(height: 8),
               Text(_metrics),
             ],
+            if (_words.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Wrap(spacing: 4, runSpacing: 4, children: [
+                for (var i = 0; i < _words.length; i++)
+                  Chip(
+                    label: Text(
+                        '${_words[i].text} ${_words[i].start.toStringAsFixed(2)}s'),
+                    backgroundColor: i == _highlightWord
+                        ? Theme.of(context).colorScheme.primaryContainer
+                        : null,
+                    visualDensity: VisualDensity.compact,
+                  ),
+              ]),
+            ],
+          ]),
+          _section('Voice cloning', [
+            const Text('Record yourself reading the sentence (5-8 s, '
+                'quiet room), then clone. Only clone a voice you have '
+                'the right to use. First clone downloads the ~49 MB '
+                'voice encoder.'),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _cloneTextController,
+              maxLines: 2,
+              decoration: const InputDecoration(
+                border: OutlineInputBorder(),
+                labelText: 'Sentence to read (exact transcript)',
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(spacing: 8, runSpacing: 8, children: [
+              FilledButton.icon(
+                onPressed: _busy ? null : _toggleRecord,
+                icon: Icon(_recording ? Icons.stop_circle : Icons.mic),
+                label: Text(_recording
+                    ? 'Stop recording (${_recordSeconds}s)'
+                    : 'Record'),
+              ),
+              FilledButton.icon(
+                onPressed: (_busy || !_modelReady || _recordedSamples == null)
+                    ? null
+                    : _cloneVoice,
+                icon: const Icon(Icons.record_voice_over),
+                label: const Text('Clone voice'),
+              ),
+              FilledButton.icon(
+                onPressed: (_busy || !_clonedReady) ? null : _speakCloned,
+                icon: const Icon(Icons.play_arrow),
+                label: const Text('Speak in cloned voice'),
+              ),
+            ]),
+            const SizedBox(height: 8),
+            Text(_cloneStatus),
           ]),
           _section('Status', [
             Text('State: $_status'),

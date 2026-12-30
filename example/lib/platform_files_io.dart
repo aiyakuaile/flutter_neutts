@@ -22,8 +22,8 @@ class ExampleFiles {
   List<RemoteFile> get allFiles => [
         ...modelFiles,
         for (final v in voiceDefs)
-          RemoteFile('voices/${v.name}.mtv', 'voices/${v.name}.mtv',
-              v.sha256, 0),
+          RemoteFile(
+              'voices/${v.name}.mtv', 'voices/${v.name}.mtv', v.sha256, 0),
       ];
 
   Future<bool> fileOk(RemoteFile f) async {
@@ -57,8 +57,7 @@ class ExampleFiles {
       }
       onProgress(totalBytes > 0 ? doneBytes / totalBytes : null, f.localName);
       await _downloadFile(f, (received) {
-        onProgress(
-            totalBytes > 0 ? (doneBytes + received) / totalBytes : null,
+        onProgress(totalBytes > 0 ? (doneBytes + received) / totalBytes : null,
             f.localName);
       });
       if (!await fileOk(f)) {
@@ -117,6 +116,84 @@ class ExampleFiles {
       transcript: voice.transcript,
       language: voice.language,
     );
+  }
+
+  Future<bool> checkEncoder() async =>
+      modelDir != null && await fileOk(encoderFile);
+
+  Future<void> downloadEncoder(
+      void Function(double? progress, String label) onProgress) async {
+    if (await checkEncoder()) return;
+    await _downloadFile(encoderFile, (received) {
+      onProgress(received / encoderFile.bytes, encoderFile.localName);
+    });
+    if (!await fileOk(encoderFile)) {
+      throw Exception('SHA256 mismatch for ${encoderFile.localName}');
+    }
+  }
+
+  String get clonedVoicePath => '$modelDir/voices/cloned.mtv';
+
+  /// Clones from [samples] on a worker isolate; returns warning bits.
+  /// The .mtv lands at [clonedVoicePath] for later voiceOpen.
+  Future<int> cloneVoice({
+    required Float32List samples,
+    required int sampleRate,
+    required String transcript,
+    required String language,
+  }) async {
+    final dir = modelDir!;
+    final dataDir = await NeuTts.bundledDataDir();
+    return Isolate.run(() {
+      final tts = NeuTts.open(
+        backbonePath: '$dir/neutts-backbone-q8_0.gguf',
+        decoderPath: '$dir/neutts-decoder-q8_0.gguf',
+        dataDir: dataDir,
+      );
+      try {
+        return tts.createVoice(
+          name: 'cloned',
+          encoderPath: '$dir/${encoderFile.localName}',
+          samples: samples,
+          sampleRate: sampleRate,
+          transcript: transcript,
+          language: language,
+          outVoicePath: '$dir/voices/cloned.mtv',
+        );
+      } finally {
+        tts.close();
+      }
+    });
+  }
+
+  Future<SynthesisResult> synthWithWords({
+    required String voiceName,
+    required String voicePath,
+    required String voiceTranscript,
+    required String language,
+    required String text,
+  }) async {
+    final dir = modelDir!;
+    final dataDir = await NeuTts.bundledDataDir();
+    return Isolate.run(() {
+      final tts = NeuTts.open(
+        backbonePath: '$dir/neutts-backbone-q8_0.gguf',
+        decoderPath: '$dir/neutts-decoder-q8_0.gguf',
+        dataDir: dataDir,
+      );
+      try {
+        tts.voiceOpen(
+          name: voiceName,
+          voicePath: voicePath,
+          transcript: voiceTranscript,
+          language: language,
+        );
+        return tts.synthesizeWithWords(text,
+            voice: voiceName, language: language);
+      } finally {
+        tts.close();
+      }
+    });
   }
 
   Future<Float32List> synthWhole(

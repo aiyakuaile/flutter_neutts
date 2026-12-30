@@ -20,4 +20,24 @@ class ExampleFiles {
   Future<Float32List> synthWhole(
           VoiceDef voice, String language, String text) =>
       throw UnsupportedError('web uses synthesizeAsync');
+  Future<bool> checkEncoder() async => false;
+  Future<void> downloadEncoder(
+          void Function(double? progress, String label) onProgress) =>
+      throw UnsupportedError('web downloads via createVoiceWeb');
+  String get clonedVoicePath => '';
+  Future<int> cloneVoice({
+    required Float32List samples,
+    required int sampleRate,
+    required String transcript,
+    required String language,
+  }) =>
+      throw UnsupportedError('web uses createVoiceWeb');
+  Future<SynthesisResult> synthWithWords({
+    required String voiceName,
+    required String voicePath,
+    required String voiceTranscript,
+    required String language,
+    required String text,
+  }) =>
+      throw UnsupportedError('web uses synthesizeWithWordsAsync');
 }

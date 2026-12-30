@@ -80,6 +80,44 @@ tts.close();
 ```
 
 One call speaks at most 30 seconds; split longer text at sentences.
+
+### Word timings
+
+`synthesizeWithWords` (native, blocking) / `synthesizeWithWordsAsync`
+(both platforms) return PCM plus per-word timings for highlighting;
+`synthesizeStreamWithWords` streams PCM and reports each word via
+`onWord` as soon as its timing is final:
+
+```dart
+final result = await tts.synthesizeWithWordsAsync('你好，我是 V仔。',
+    voice: 'lin', language: 'zh');
+for (final w in result.words) {
+  print('${w.text} ${w.start}s..${w.end}s');
+}
+```
+
+### Voice cloning
+
+Clone a voice from a 5–8 s recording (mono float32 PCM, exact
+transcript). Only clone a voice you have the right to use. Creating a
+voice additionally needs `neutts-voice-encoder-q8_0.gguf` (~49 MB,
+read for that call only); the cloned `.mtv` then opens like a built-in
+voice with the same transcript/language, no encoder needed:
+
+```dart
+final warnings = tts.createVoice(
+  name: 'mine',
+  encoderPath: '$modelDir/neutts-voice-encoder-q8_0.gguf',
+  samples: recordedPcm, // Float32List in [-1, 1]
+  sampleRate: 16000,
+  transcript: '<every word spoken in the recording>',
+  language: 'zh',
+  outVoicePath: '$modelDir/voices/mine.mtv',
+);
+// warnings: VoiceCloneWarning bits, e.g. noisy/short recording;
+// VoiceCloneWarning.describe(warnings) for display. The voice is
+// registered and ready for synthesize() either way.
+```
 Built-in Chinese voices: `wei` (male), `lin` (female), `jun` (male).
 Each voice file needs the transcript of its recording (see `voices.json`
 in the upstream repo / model mirror).
@@ -88,8 +126,13 @@ in the upstream repo / model mirror).
 
 The `example/` app exercises every plugin feature: model download with
 progress and SHA256 verification, voice/language selection, whole-utterance
-and streaming synthesis with timing metrics, language-support query, and
-stop/interrupt.
+and streaming synthesis with timing metrics, word-timing highlight during
+playback, voice cloning (record 5–8 s, download the ~49 MB encoder,
+clone, speak in the cloned voice), language-support query, and
+stop/interrupt. Recording needs microphone permission; on native
+platforms add the platform permission entries when you generate the
+example's platform folders (Android `RECORD_AUDIO`, iOS/macOS
+microphone usage description + entitlement).
 
 ```bash
 cd example
@@ -146,6 +189,14 @@ final pcm = await tts.synthesizeAsync('你好，我是 V仔。',
 - On web, `NeuTts.open`/`voiceOpen`/`synthesize` (path/sync variants)
   throw `UnsupportedError`; on native, `openWeb`/`voiceOpenWeb` throw.
   `synthesizeAsync` and `synthesizeStreamByVoice` work on both.
+- Voice cloning and word timings on web (`createVoiceWeb`,
+  `synthesizeWithWordsAsync`, `synthesizeStreamWithWords`) need a WASM
+  engine built with the `nw_clone`/`nw_speak_words` bridge — that lands
+  in the next release after v0.2.0. With an older engine they throw
+  `UnsupportedError` (`tts.supportsCloneAndWords` checks up front);
+  self-host a newer engine via `wasmBaseUrl` to use them sooner.
+  `createVoiceWeb` returns the cloned `.mtv` bytes so the app can
+  persist them and reopen with `voiceOpenWeb`.
 
 
 ## Downloading the model at runtime

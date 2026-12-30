@@ -71,8 +71,7 @@ class NeuTts {
       options.ref.telemetry = 0;
       if (nThreads > 0) options.ref.nThreads = nThreads;
       options.ref.dataDir = data ?? nullptr;
-      final status =
-          bindings.modelOpen(backbone, decoder, options, outModel);
+      final status = bindings.modelOpen(backbone, decoder, options, outModel);
       if (status != 0) {
         throw NeuTtsException(status, bindings.lastError().toDartString());
       }
@@ -124,7 +123,6 @@ class NeuTts {
         -1, 'bundled neutts-data not found; tried: ${candidates.join(', ')}');
   }
 
-
   /// Web only: opens a model from URLs/bytes via the WASM build.
   /// Throws [UnsupportedError] on native platforms; use [open] there.
   static Future<NeuTts> openWeb({
@@ -151,7 +149,9 @@ class NeuTts {
   /// the calling isolate (use a worker isolate for long text); on web it
   /// completes when the WASM engine finishes.
   Future<Float32List> synthesizeAsync(String text,
-          {required String voice, required String language, int seed = 0}) async =>
+          {required String voice,
+          required String language,
+          int seed = 0}) async =>
       synthesize(text, voice: voice, language: language, seed: seed);
 
   /// Streaming synthesis using an already-open voice (see [voiceOpen]).
@@ -191,8 +191,7 @@ class NeuTts {
     final lang = language.toNativeUtf8();
     final outVoice = calloc<Pointer<Void>>();
     try {
-      final status =
-          _bindings.voiceOpen(_model, path, text, lang, outVoice);
+      final status = _bindings.voiceOpen(_model, path, text, lang, outVoice);
       if (status != 0) {
         throw NeuTtsException(status, _bindings.lastError().toDartString());
       }
@@ -250,6 +249,171 @@ class NeuTts {
     }
   }
 
+  /// Clones a voice from a recording and registers it under [name],
+  /// ready for [synthesize]. Writes the voice to [outVoicePath] (.mtv);
+  /// reopen it later with [voiceOpen] using the same [transcript] and
+  /// [language] — only creating needs the encoder.
+  ///
+  /// [encoderPath] is `neutts-voice-encoder-q8_0.gguf` (~49 MB, read
+  /// for this call only). [samples] is mono float32 PCM in [-1, 1] at
+  /// [sampleRate] Hz (8000–192000): one person, little noise, up to
+  /// 20 s; 5–8 s sounds most like them. [transcript] is every word
+  /// spoken in the recording. Only clone a voice you have the right
+  /// to use.
+  ///
+  /// Returns warning bits (see [VoiceCloneWarning]); the voice is
+  /// created either way. Blocking; call from a worker isolate.
+  int createVoice({
+    required String name,
+    required String encoderPath,
+    required Float32List samples,
+    required int sampleRate,
+    required String transcript,
+    required String language,
+    required String outVoicePath,
+  }) {
+    _checkOpen();
+    final encoder = encoderPath.toNativeUtf8();
+    final text = transcript.toNativeUtf8();
+    final lang = language.toNativeUtf8();
+    final out = outVoicePath.toNativeUtf8();
+    final samplePtr = calloc<Float>(samples.length);
+    final warnings = calloc<Uint32>();
+    try {
+      samplePtr.asTypedList(samples.length).setAll(0, samples);
+      final status = _bindings.voiceCreateEx(_model, encoder, samplePtr,
+          samples.length, sampleRate, text, lang, out, warnings);
+      if (status != 0) {
+        throw NeuTtsException(status, _bindings.lastError().toDartString());
+      }
+      final result = warnings.value;
+      voiceOpen(
+          name: name,
+          voicePath: outVoicePath,
+          transcript: transcript,
+          language: language);
+      return result;
+    } finally {
+      calloc.free(encoder);
+      calloc.free(text);
+      calloc.free(lang);
+      calloc.free(out);
+      calloc.free(samplePtr);
+      calloc.free(warnings);
+    }
+  }
+
+  /// Web only: clones a voice from a recording. Throws on native;
+  /// use [createVoice] there.
+  Future<({int warnings, Uint8List voiceBytes})> createVoiceWeb({
+    required String name,
+    String? encoderUrl,
+    Uint8List? encoderBytes,
+    required Float32List samples,
+    required int sampleRate,
+    required String transcript,
+    required String language,
+    NeuTtsDownloadProgress? onProgress,
+  }) =>
+      throw UnsupportedError('createVoiceWeb is only available on web');
+
+  List<WordTiming> _wordsOf(Pointer<Void> audio) {
+    final count = _bindings.audioWordCount(audio);
+    final words = <WordTiming>[];
+    final textPtr = calloc<Pointer<Utf8>>();
+    final startPtr = calloc<Double>();
+    final endPtr = calloc<Double>();
+    try {
+      for (var i = 0; i < count; i++) {
+        final status = _bindings.audioWord(audio, i, textPtr, startPtr, endPtr);
+        if (status != 0) {
+          throw NeuTtsException(status, _bindings.lastError().toDartString());
+        }
+        words.add(WordTiming(
+            textPtr.value.toDartString(), startPtr.value, endPtr.value));
+      }
+    } finally {
+      calloc.free(textPtr);
+      calloc.free(startPtr);
+      calloc.free(endPtr);
+    }
+    return words;
+  }
+
+  /// Like [synthesize], plus per-word timings for highlighting.
+  /// Blocking; call from a worker isolate for long text.
+  SynthesisResult synthesizeWithWords(String text,
+      {required String voice, required String language, int seed = 0}) {
+    _checkOpen();
+    final textPtr = text.toNativeUtf8();
+    final langPtr = language.toNativeUtf8();
+    final outAudio = calloc<Pointer<Void>>();
+    try {
+      final status = _bindings.synthesize(
+          _model, _voice(voice), textPtr, langPtr, seed, outAudio);
+      if (status != 0) {
+        throw NeuTtsException(status, _bindings.lastError().toDartString());
+      }
+      final audio = outAudio.value;
+      try {
+        final nPtr = calloc<Size>();
+        try {
+          final samples = _bindings.audioSamples(audio, nPtr);
+          final pcm = Float32List.fromList(samples.asTypedList(nPtr.value));
+          return SynthesisResult(pcm, _wordsOf(audio));
+        } finally {
+          calloc.free(nPtr);
+        }
+      } finally {
+        _bindings.audioFree(audio);
+      }
+    } finally {
+      calloc.free(textPtr);
+      calloc.free(langPtr);
+      calloc.free(outAudio);
+    }
+  }
+
+  /// Cross-platform whole-utterance synthesis with word timings.
+  Future<SynthesisResult> synthesizeWithWordsAsync(String text,
+          {required String voice,
+          required String language,
+          int seed = 0}) async =>
+      synthesizeWithWords(text, voice: voice, language: language, seed: seed);
+
+  /// Streaming synthesis with per-word timings: PCM chunks on the
+  /// stream, each word's timing via [onWord] as soon as it is final
+  /// (usually before that word's audio ends). Runs on a worker isolate
+  /// with its own model instance.
+  Stream<Float32List> synthesizeStreamWithWords(String text,
+      {required String voice,
+      required String language,
+      int seed = 0,
+      required void Function(WordTiming) onWord}) {
+    _checkOpen();
+    final info = _voiceInfo[voice];
+    if (info == null) {
+      throw NeuTtsException(-1, 'voice "$voice" is not open');
+    }
+    final port = ReceivePort();
+    final args = _StreamArgs(
+      backbonePath: _backbonePath,
+      decoderPath: _decoderPath,
+      dataDir: _dataDir,
+      voicePath: info.path,
+      voiceTranscript: info.transcript,
+      text: text,
+      language: language,
+      seed: seed,
+      sendPort: port.sendPort,
+      withWords: true,
+    );
+    Isolate.spawn(_streamEntry, args).then((isolate) {
+      _streamIsolate = isolate;
+    });
+    return _bridge(port, onWord: onWord);
+  }
+
   /// Streams PCM chunks as they are synthesized. Runs on a worker isolate
   /// with its own model instance.
   Stream<Float32List> synthesizeStream(String text,
@@ -279,10 +443,14 @@ class NeuTts {
 
   Isolate? _streamIsolate;
 
-  Stream<Float32List> _bridge(ReceivePort port) async* {
+  Stream<Float32List> _bridge(ReceivePort port,
+      {void Function(WordTiming)? onWord}) async* {
     await for (final message in port) {
       if (message is Float32List) {
         yield message;
+      } else if (message is List && message.first == 'word') {
+        onWord?.call(WordTiming(message[1] as String,
+            (message[2] as num).toDouble(), (message[3] as num).toDouble()));
       } else if (message is List && message.first == 'error') {
         throw NeuTtsException(message[1] as int, message[2] as String);
       } else if (message == 'done') {
@@ -323,6 +491,7 @@ class _StreamArgs {
     required this.language,
     required this.seed,
     required this.sendPort,
+    this.withWords = false,
   });
   final String backbonePath;
   final String decoderPath;
@@ -333,6 +502,7 @@ class _StreamArgs {
   final String language;
   final int seed;
   final SendPort sendPort;
+  final bool withWords;
 }
 
 void _streamEntry(_StreamArgs args) {
@@ -353,32 +523,51 @@ void _streamEntry(_StreamArgs args) {
     final bindings = tts._bindings;
     final textPtr = args.text.toNativeUtf8();
     final langPtr = args.language.toNativeUtf8();
-    final callable =
-        NativeCallable<NeuttsAudioCallbackNative>.isolateLocal(
+    final callable = NativeCallable<NeuttsAudioCallbackNative>.isolateLocal(
       (Pointer<Float> samples, int n, Pointer<Void> user) {
         send.send(Float32List.fromList(samples.asTypedList(n)));
         return 1;
       },
       exceptionalReturn: 0,
     );
+    final wordCallable = args.withWords
+        ? NativeCallable<NeuttsWordCallbackNative>.isolateLocal(
+            (int index, Pointer<Utf8> text, double start, double end,
+                Pointer<Void> user) {
+              send.send(['word', text.toDartString(), start, end]);
+            },
+          )
+        : null;
     try {
-      final status = bindings.synthesizeStream(
-        tts._model,
-        tts._voice('stream'),
-        textPtr,
-        langPtr,
-        args.seed,
-        callable.nativeFunction,
-        nullptr,
-        nullptr,
-      );
+      final status = wordCallable != null
+          ? bindings.synthesizeStreamWords(
+              tts._model,
+              tts._voice('stream'),
+              textPtr,
+              langPtr,
+              args.seed,
+              callable.nativeFunction,
+              wordCallable.nativeFunction,
+              nullptr,
+              nullptr,
+            )
+          : bindings.synthesizeStream(
+              tts._model,
+              tts._voice('stream'),
+              textPtr,
+              langPtr,
+              args.seed,
+              callable.nativeFunction,
+              nullptr,
+              nullptr,
+            );
       if (status != 0) {
-        send.send(
-            ['error', status, bindings.lastError().toDartString()]);
+        send.send(['error', status, bindings.lastError().toDartString()]);
         return;
       }
     } finally {
       callable.close();
+      wordCallable?.close();
       calloc.free(textPtr);
       calloc.free(langPtr);
     }

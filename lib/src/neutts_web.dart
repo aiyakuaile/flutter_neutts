@@ -44,6 +44,23 @@ class NeuTts {
   int _nextId = 1;
   final Map<int, Completer<int>> _pending = {};
   final Map<int, void Function(Float32List)> _audioSinks = {};
+  final Map<int, void Function(WordTiming)> _wordSinks = {};
+  final Map<int, Completer<({int status, int warnings})>> _clonePending = {};
+
+  /// True when the loaded WASM engine supports voice cloning and word
+  /// timings (engines before v0.3.0 do not; self-host a newer engine
+  /// via `wasmBaseUrl` or wait for the next release).
+  bool get supportsCloneAndWords =>
+      _module.hasProperty('_nw_clone'.toJS).toDart &&
+      _module.hasProperty('_nw_speak_words'.toJS).toDart;
+
+  void _requireCloneAndWords() {
+    if (!supportsCloneAndWords) {
+      throw UnsupportedError(
+          'this WASM engine predates voice cloning / word timings; '
+          'use an engine from v0.3.0+ (wasmBaseUrl) once released');
+    }
+  }
 
   static String get version => throw UnsupportedError(
       'NeuTts.version needs an open model on web; see versionOf()');
@@ -119,7 +136,9 @@ class NeuTts {
     final id = tts._nextId++;
     final opened = Completer<int>();
     tts._pending[id] = opened;
-    module.callMethod<JSAny?>('_nw_open'.toJS, id.toJS,
+    module.callMethod<JSAny?>(
+        '_nw_open'.toJS,
+        id.toJS,
         tts._newUtf8('/model/backbone.gguf').toJS,
         tts._newUtf8('/model/decoder.gguf').toJS);
     final status = await opened.future;
@@ -169,12 +188,8 @@ class NeuTts {
     final id = _nextId++;
     final done = Completer<int>();
     _pending[id] = done;
-    _module.callMethod<JSAny?>(
-        '_nw_voice'.toJS,
-        id.toJS,
-        _newUtf8(path).toJS,
-        _newUtf8(transcript).toJS,
-        _newUtf8(language).toJS);
+    _module.callMethod<JSAny?>('_nw_voice'.toJS, id.toJS, _newUtf8(path).toJS,
+        _newUtf8(transcript).toJS, _newUtf8(language).toJS);
     final handle = await done.future;
     if (handle < 0) {
       throw NeuTtsException(-handle, _lastError());
@@ -250,6 +265,154 @@ class NeuTts {
     return controller.stream;
   }
 
+  int createVoice({
+    required String name,
+    required String encoderPath,
+    required Float32List samples,
+    required int sampleRate,
+    required String transcript,
+    required String language,
+    required String outVoicePath,
+  }) =>
+      throw UnsupportedError(
+          'createVoice (file paths) is not available on web; use createVoiceWeb');
+
+  /// Clones a voice from a recording and registers it under [name].
+  /// The encoder (~49 MB) comes from a URL (cached) or bytes; [samples]
+  /// is mono float32 PCM in [-1, 1] at [sampleRate] Hz, 5–8 s of one
+  /// person works best, [transcript] is every word spoken. Only clone
+  /// a voice you have the right to use.
+  ///
+  /// Returns warning bits (see [VoiceCloneWarning]) and the cloned
+  /// voice's .mtv bytes — persist them and reopen later with
+  /// [voiceOpenWeb] (same transcript/language) without the encoder.
+  Future<({int warnings, Uint8List voiceBytes})> createVoiceWeb({
+    required String name,
+    String? encoderUrl,
+    Uint8List? encoderBytes,
+    required Float32List samples,
+    required int sampleRate,
+    required String transcript,
+    required String language,
+    NeuTtsDownloadProgress? onProgress,
+  }) async {
+    _checkOpen();
+    _requireCloneAndWords();
+    if ((encoderUrl == null) == (encoderBytes == null)) {
+      throw ArgumentError('pass exactly one of encoderUrl/encoderBytes');
+    }
+    var receivedTotal = 0;
+    final bytes = encoderBytes ??
+        await _fetchCached(encoderUrl!, onBytes: (received, total) {
+          receivedTotal += received;
+          onProgress?.call(total == 0 ? 0 : receivedTotal / total, 'encoder');
+        });
+    _writeFile('/model/encoder.gguf', bytes);
+    final outPath = '/voices/$name.mtv';
+    final fs = _module.getProperty<JSObject>('FS'.toJS);
+    fs.callMethod<JSAny?>('mkdirTree'.toJS, '/voices'.toJS);
+    final samplePtr = _module
+        .callMethod<JSNumber>('_malloc'.toJS, (samples.length * 4).toJS)
+        .toDartInt;
+    try {
+      final heap = _module.getProperty<JSFloat32Array>('HEAPF32'.toJS);
+      heap.callMethod<JSAny?>('set'.toJS, samples.toJS, (samplePtr ~/ 4).toJS);
+      final id = _nextId++;
+      final done = Completer<({int status, int warnings})>();
+      _clonePending[id] = done;
+      _module.callMethodVarArgs<JSAny?>('_nw_clone'.toJS, [
+        id.toJS,
+        _newUtf8('/model/encoder.gguf').toJS,
+        samplePtr.toJS,
+        samples.length.toJS,
+        sampleRate.toJS,
+        _newUtf8(transcript).toJS,
+        _newUtf8(language).toJS,
+        _newUtf8(outPath).toJS,
+      ]);
+      final result = await done.future;
+      if (result.status != 0) {
+        throw NeuTtsException(result.status, _lastError());
+      }
+      final voiceBytes =
+          fs.callMethod<JSUint8Array>('readFile'.toJS, outPath.toJS).toDart;
+      await voiceOpenWeb(
+          name: name,
+          voiceBytes: voiceBytes,
+          transcript: transcript,
+          language: language);
+      return (warnings: result.warnings, voiceBytes: voiceBytes);
+    } finally {
+      _free(samplePtr);
+    }
+  }
+
+  SynthesisResult synthesizeWithWords(String text,
+          {required String voice, required String language, int seed = 0}) =>
+      throw UnsupportedError(
+          'synthesizeWithWords is async on web; use synthesizeWithWordsAsync');
+
+  /// Whole-utterance synthesis with per-word timings.
+  Future<SynthesisResult> synthesizeWithWordsAsync(String text,
+      {required String voice, required String language, int seed = 0}) async {
+    final words = <WordTiming>[];
+    final chunks = <Float32List>[];
+    await for (final chunk in synthesizeStreamWithWords(text,
+        voice: voice, language: language, seed: seed, onWord: words.add)) {
+      chunks.add(chunk);
+    }
+    final total = chunks.fold<int>(0, (a, c) => a + c.length);
+    final pcm = Float32List(total);
+    var offset = 0;
+    for (final c in chunks) {
+      pcm.setRange(offset, offset + c.length, c);
+      offset += c.length;
+    }
+    words.sort((a, b) => a.start.compareTo(b.start));
+    return SynthesisResult(pcm, words);
+  }
+
+  /// Streaming synthesis with per-word timings via [onWord].
+  Stream<Float32List> synthesizeStreamWithWords(String text,
+      {required String voice,
+      required String language,
+      int seed = 0,
+      required void Function(WordTiming) onWord}) {
+    _checkOpen();
+    _requireCloneAndWords();
+    final handle = _voices[voice];
+    if (handle == null) {
+      throw NeuTtsException(-1, 'voice "$voice" is not open');
+    }
+    final controller = StreamController<Float32List>();
+    final id = _nextId++;
+    _audioSinks[id] = controller.add;
+    _wordSinks[id] = onWord;
+    final done = Completer<int>();
+    _pending[id] = done;
+    _module.callMethodVarArgs<JSAny?>('_nw_speak_words'.toJS, [
+      id.toJS,
+      handle.toJS,
+      _newUtf8(text).toJS,
+      _newUtf8(language).toJS,
+      seed.toJS,
+    ]);
+    done.future.then((status) {
+      _audioSinks.remove(id);
+      _wordSinks.remove(id);
+      if (status != 0 && !controller.isClosed) {
+        controller.addError(NeuTtsException(status, _lastError()));
+      }
+      controller.close();
+    });
+    controller.onCancel = () {
+      _module.callMethod<JSAny?>('_nw_stop'.toJS, id.toJS);
+      _audioSinks.remove(id);
+      _wordSinks.remove(id);
+    };
+    return controller.stream;
+  }
+
   void close() {
     if (_closed) return;
     _closed = true;
@@ -289,6 +452,21 @@ class NeuTts {
           sink(Float32List.fromList(view.toDart));
           _free(ptr.toDartInt);
         }).toJS);
+    _module.setProperty(
+        'onWord'.toJS,
+        ((JSNumber id, JSNumber index, JSNumber textPtr, JSNumber start,
+            JSNumber end) {
+          final sink = _wordSinks[id.toDartInt];
+          final text = _utf8ToString(textPtr.toDartInt);
+          _free(textPtr.toDartInt);
+          sink?.call(WordTiming(text, start.toDartDouble, end.toDartDouble));
+        }).toJS);
+    _module.setProperty(
+        'onClone'.toJS,
+        ((JSNumber id, JSNumber status, JSNumber warnings) {
+          _clonePending.remove(id.toDartInt)?.complete(
+              (status: status.toDartInt, warnings: warnings.toDartInt));
+        }).toJS);
   }
 
   int _newUtf8(String s) =>
@@ -298,13 +476,11 @@ class NeuTts {
       _module.callMethod<JSString>('UTF8ToString'.toJS, ptr.toJS).toDart;
 
   String _lastError() {
-    final ptr =
-        _module.callMethod<JSNumber>('_nw_last_error'.toJS).toDartInt;
+    final ptr = _module.callMethod<JSNumber>('_nw_last_error'.toJS).toDartInt;
     return ptr == 0 ? 'unknown error' : _utf8ToString(ptr);
   }
 
-  void _free(int ptr) =>
-      _module.callMethod<JSAny?>('_free'.toJS, ptr.toJS);
+  void _free(int ptr) => _module.callMethod<JSAny?>('_free'.toJS, ptr.toJS);
 
   void _writeFile(String path, Uint8List bytes) {
     final fs = _module.getProperty<JSObject>('FS'.toJS);
@@ -340,7 +516,8 @@ class NeuTts {
     // works from a blob URL.
     final key = '__flutterNeuttsImport${DateTime.now().microsecondsSinceEpoch}';
     final completer = Completer<JSFunction>();
-    final script = web.document.createElement('script') as web.HTMLScriptElement;
+    final script =
+        web.document.createElement('script') as web.HTMLScriptElement;
     script.type = 'module';
     script.textContent = '''
 import createNeuTTS from "$url";
@@ -391,14 +568,11 @@ window.dispatchEvent(new Event('$key'));
       return bytes;
     }
     while (true) {
-      final result = await reader
-          .callMethod<JSPromise>('read'.toJS)
-          .toDart as JSObject;
-      final doneFlag =
-          result.getProperty<JSBoolean>('done'.toJS).toDart;
+      final result =
+          await reader.callMethod<JSPromise>('read'.toJS).toDart as JSObject;
+      final doneFlag = result.getProperty<JSBoolean>('done'.toJS).toDart;
       if (doneFlag) break;
-      final chunk =
-          result.getProperty<JSUint8Array>('value'.toJS).toDart;
+      final chunk = result.getProperty<JSUint8Array>('value'.toJS).toDart;
       builder.add(chunk);
       onBytes?.call(chunk.length, total);
     }

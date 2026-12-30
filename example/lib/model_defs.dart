@@ -44,7 +44,9 @@ const voiceDefs = [
       'e590e90b3300548838bf66dbe6608e39f7bdaa089818bafce715e20631640819'),
   VoiceDef('hao', 'zh', '土耳其三面环海：西面是爱琴海，北面是黑海',
       'e1fb0ef28716c666ef4045e305dd881201281306b2199ef347f812a3a5d45b00'),
-  VoiceDef('amelia', 'en',
+  VoiceDef(
+      'amelia',
+      'en',
       'It is part of the National Underground Railroad Network',
       '70269ae8443989c559e65ff56c9d2e30bc9dd5f64bd411f4cc375f782011a48e'),
   VoiceDef('camille', 'fr', 'Il peut être tiré en fil fin, qui peut être tordu',
@@ -55,5 +57,12 @@ const voiceDefs = [
       '1a80ca5b32a7c29dd18b892be07ab21c6abacbcdab50291b67402de67fdfa1b7'),
 ];
 
-const languageCodes = ['zh', 'en', 'fr', 'de', 'es', 'pt', 'it', 'ko', 'ja'];
+/// Voice-cloning encoder (~49 MB), only needed to create a voice;
+/// speaking with a cloned .mtv does not need it.
+const encoderFile = RemoteFile(
+    'encoder/neutts-voice-encoder-q8_0.gguf',
+    'neutts-voice-encoder-q8_0.gguf',
+    '716fae94ff76eabd4dca162e6b07f37f4c8b020478bf67ee84dc0b7f9a7a4f08',
+    49207712);
 
+const languageCodes = ['zh', 'en', 'fr', 'de', 'es', 'pt', 'it', 'ko', 'ja'];

@@ -100,6 +100,29 @@ struct Speech {
     int id;
 };
 
+void clone_done(int id, int status, int warnings) {
+#ifndef NEUTTS_WEB_SINGLE
+    MAIN_THREAD_ASYNC_EM_ASM({ Module.onClone($0, $1, $2); }, id, status, warnings);
+#else
+    EM_ASM({ Module.onClone($0, $1, $2); }, id, status, warnings);
+#endif
+}
+
+void on_word(int index, const char * text, double start_s, double end_s, void * user) {
+    const int id = static_cast<Speech *>(user)->id;
+    // Copy: the text is valid during the call only; JS frees the copy.
+    const size_t len = std::strlen(text) + 1;
+    char * copy = static_cast<char *>(std::malloc(len));
+    if (!copy) return;
+    std::memcpy(copy, text, len);
+#ifndef NEUTTS_WEB_SINGLE
+    MAIN_THREAD_ASYNC_EM_ASM(
+        { Module.onWord($0, $1, $2, $3, $4); }, id, index, copy, start_s, end_s);
+#else
+    EM_ASM({ Module.onWord($0, $1, $2, $3, $4); }, id, index, copy, start_s, end_s);
+#endif
+}
+
 int on_audio(const float * pcm, size_t n, void * user) {
     const int id = static_cast<Speech *>(user)->id;
     if (id < engine().stop_before.load()) return 0;
@@ -186,6 +209,45 @@ EMSCRIPTEN_KEEPALIVE void nw_speak(int id, int voice_handle, const char * text,
             engine().model, it->second, t.c_str(), lang.c_str(),
             (uint64_t)(uint32_t)seed, on_audio, &speech, nullptr);
         done(id, (int)status);
+    });
+}
+
+// Like nw_speak, plus Module.onWord(id, index, textPtr, startS, endS)
+// for each word as soon as its timings are final.
+EMSCRIPTEN_KEEPALIVE void nw_speak_words(int id, int voice_handle, const char * text,
+                                         const char * language, int seed) {
+    std::string t = text, lang = language;
+    engine().post([id, voice_handle, t, lang, seed] {
+        auto it = engine().voices.find(voice_handle);
+        if (it == engine().voices.end()) {
+            done(id, NEUTTS_ERR_INVALID_VOICE);
+            return;
+        }
+        Speech speech{id};
+        neutts_status status = neutts_synthesize_stream_words(
+            engine().model, it->second, t.c_str(), lang.c_str(),
+            (uint64_t)(uint32_t)seed, on_audio, on_word, &speech, nullptr);
+        done(id, (int)status);
+    });
+}
+
+// Clone a voice from a recording: encoder and out .mtv are FS paths,
+// samples are mono float32 in WASM memory (copied here, JS may free its
+// buffer after the call). Answers via Module.onClone(id, status,
+// warnings); Dart then opens the .mtv with nw_voice and can read its
+// bytes back from the FS to persist them.
+EMSCRIPTEN_KEEPALIVE void nw_clone(int id, const char * encoder_path,
+                                   const float * samples, int n_samples,
+                                   int sample_rate, const char * transcript,
+                                   const char * language, const char * out_path) {
+    std::string enc = encoder_path, t = transcript, lang = language, out = out_path;
+    std::vector<float> pcm(samples, samples + n_samples);
+    engine().post([id, enc, pcm = std::move(pcm), sample_rate, t, lang, out] {
+        uint32_t warnings = 0;
+        neutts_status status = neutts_voice_create_ex(
+            engine().model, enc.c_str(), pcm.data(), pcm.size(), sample_rate,
+            t.c_str(), lang.c_str(), out.c_str(), &warnings);
+        clone_done(id, (int)status, (int)warnings);
     });
 }
 

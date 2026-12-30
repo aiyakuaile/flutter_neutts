@@ -81,7 +81,7 @@ target_link_options(${_name} PRIVATE
     -sMAXIMUM_MEMORY=1073741824
     -sSTACK_SIZE=2097152
     -sFORCE_FILESYSTEM=1 -sINVOKE_RUN=0 -sEXIT_RUNTIME=0
-    -sEXPORTED_FUNCTIONS=_malloc,_free,_nw_version,_nw_last_error,_nw_supports,_nw_open,_nw_voice,_nw_voice_close,_nw_speak,_nw_stop,_nw_close
+    -sEXPORTED_FUNCTIONS=_malloc,_free,_nw_version,_nw_last_error,_nw_supports,_nw_open,_nw_voice,_nw_voice_close,_nw_speak,_nw_speak_words,_nw_clone,_nw_stop,_nw_close
     -sEXPORTED_RUNTIME_METHODS=FS,HEAPF32,HEAPU8,UTF8ToString,stringToNewUTF8
     "SHELL:--embed-file \"${CMAKE_BINARY_DIR}/neutts-data@/data\"")
 if(NOT NEUTTS_WEB_SINGLE)
