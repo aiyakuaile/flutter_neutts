@@ -130,7 +130,8 @@ tasks.register("fetchNeuttsPrebuilt") {
             // first ABI processed.
             def assetsDir = new File(prebuiltDir, "assets/flutter_assets")
             def dataDst = new File(assetsDir, "neutts-data")
-            if (!dataDst.exists()) {
+            if (!dataDst.exists() || !new File(assetsDir, "neutts-data-manifest.txt").exists()
+                    || new File(assetsDir, "neutts-data-manifest.txt").text.contains('\\')) {
                 def dataSrc = new File(extractDir, "neutts-data")
                 if (!dataSrc.exists()) {
                     throw new GradleException("flutter_neutts: neutts-data missing in ${assetName}")
@@ -139,7 +140,7 @@ tasks.register("fetchNeuttsPrebuilt") {
                 def manifest = new File(assetsDir, "neutts-data-manifest.txt")
                 def lines = []
                 dataSrc.eachFileRecurse(groovy.io.FileType.FILES) { f ->
-                    lines << dataSrc.toPath().relativize(f.toPath()).toString()
+                    lines << dataSrc.toPath().relativize(f.toPath()).toString().replace('\\', '/')
                 }
                 manifest.text = lines.sort().join("\n") + "\n"
             }

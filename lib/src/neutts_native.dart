@@ -99,7 +99,10 @@ class NeuTts {
       if (!marker.existsSync()) {
         final manifest =
             await rootBundle.loadString('neutts-data-manifest.txt');
-        for (final rel in manifest.split('\n').where((e) => e.isNotEmpty)) {
+        for (final raw in manifest.split('\n')) {
+          // Manifests generated on Windows may carry backslashes.
+          final rel = raw.trim().replaceAll('\\', '/');
+          if (rel.isEmpty) continue;
           final bytes = await rootBundle.load('neutts-data/$rel');
           final file = File('${dir.path}/$rel');
           await file.parent.create(recursive: true);
