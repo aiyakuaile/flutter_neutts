@@ -235,14 +235,9 @@ class _HomePageState extends State<HomePage> {
     if (f.localName == encoderFile.localName) {
       void progress(double fraction, String label) =>
           _report(key, DlProgress(fraction, '下载中（浏览器缓存）…'));
-      try {
-        await NeuTts.cacheWebFile(modelScopeUrl(encoderFile)!,
-            onProgress: progress);
-      } catch (_) {
-        _report(key, const DlProgress(0, 'ModelScope 失败，换 huggingface.co 重试…'));
-        await NeuTts.cacheWebFile(_webMirrorUrl(encoderFile.remotePath),
-            onProgress: progress);
-      }
+      // Web uses the original huggingface.co URLs only, no mirrors.
+      await NeuTts.cacheWebFile(_webMirrorUrl(encoderFile.remotePath),
+          onProgress: progress);
       return;
     }
     final voice = voiceDefs.where((v) => 'voices/${v.name}.mtv' == f.localName);
@@ -315,8 +310,8 @@ class _HomePageState extends State<HomePage> {
       '${webMirrorHosts.first}/$mirrorRepo/resolve/main/$remotePath';
 
   /// Web: download engine + model (Cache API) and open the model.
-  /// Model GGUFs try ModelScope first (fast in mainland China), then
-  /// huggingface.co; voices only exist on the HF mirror. Concurrent
+  /// Model/voice/encoder use the original huggingface.co URLs only
+  /// (no mirrors on web). Concurrent
   /// callers share one open; row progress is per file and monotonic.
   Future<NeuTts> _openWeb() {
     if (_tts != null) return Future.value(_tts!);
@@ -341,28 +336,12 @@ class _HomePageState extends State<HomePage> {
 
     NeuTts tts;
     try {
-      try {
-        tts = await NeuTts.openWeb(
-          backboneUrl: modelScopeUrl(modelFiles[0]),
-          decoderUrl: modelScopeUrl(modelFiles[1]),
-          onProgress: progress,
-        );
-      } catch (_) {
-        // ModelScope sends no CORS headers for large files in some
-        // regions; fall back to huggingface.co (engine is cached by
-        // now, so only the model files re-download, whole-file).
-        for (final f in modelFiles) {
-          if (_dl(f.localName).status != _DlStatus.done) {
-            _report(f.localName,
-                const DlProgress(0, 'ModelScope 失败，换 huggingface.co 重试…'));
-          }
-        }
-        tts = await NeuTts.openWeb(
-          backboneUrl: _webMirrorUrl(modelFiles[0].remotePath),
-          decoderUrl: _webMirrorUrl(modelFiles[1].remotePath),
-          onProgress: progress,
-        );
-      }
+      // Web uses the original huggingface.co URLs only, no mirrors.
+      tts = await NeuTts.openWeb(
+        backboneUrl: _webMirrorUrl(modelFiles[0].remotePath),
+        decoderUrl: _webMirrorUrl(modelFiles[1].remotePath),
+        onProgress: progress,
+      );
     } catch (e) {
       // Only the row that was actually downloading carries the error;
       // the rest go back to idle instead of all showing the same failure.
@@ -695,8 +674,7 @@ class _HomePageState extends State<HomePage> {
       final int warnings;
       if (kIsWeb) {
         final tts = await _ensureTts();
-        // Encoder: ModelScope first, huggingface.co fallback (see
-        // modelScopeUrl note in model_defs.dart).
+        // Encoder: original huggingface.co URL only, no mirrors.
         Future<({int warnings, Uint8List voiceBytes})> clone(
                 String encoderUrl) =>
             tts.createVoiceWeb(
@@ -718,12 +696,7 @@ class _HomePageState extends State<HomePage> {
                 }
               },
             );
-        ({int warnings, Uint8List voiceBytes}) result;
-        try {
-          result = await clone(modelScopeUrl(encoderFile)!);
-        } catch (_) {
-          result = await clone(_webMirrorUrl(encoderFile.remotePath));
-        }
+        final result = await clone(_webMirrorUrl(encoderFile.remotePath));
         warnings = result.warnings;
         _dl(encoderFile.localName).status = _DlStatus.done;
         _dl(encoderFile.localName).progress = 1;

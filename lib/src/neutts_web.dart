@@ -669,7 +669,10 @@ window.dispatchEvent(new Event('$key'));
       final chunk = result.getProperty<JSUint8Array>('value'.toJS).toDart;
       builder.add(chunk);
       received += chunk.length;
-      onBytes?.call(received, total);
+      // Gzip hosts: decompressed bytes pass the compressed
+      // Content-Length early; report total as unknown from then on
+      // instead of pinning progress at a false 100%.
+      onBytes?.call(received, received > total ? 0 : total);
     }
     final bytes = builder.takeBytes();
     _requireComplete(url, bytes.length, total);
