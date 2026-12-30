@@ -286,7 +286,14 @@ class _HomePageState extends State<HomePage> {
   /// Browsers report CORS blocks and network failures identically
   /// (TypeError: Failed to fetch); name both so the user can act.
   String _downloadErrorHint(Object e) {
-    final msg = '$e';
+    var msg = '$e';
+    msg = msg.replaceFirst(RegExp(r'^NeuTtsException\(status=-?\d+\): '), '');
+    if (msg.contains('incomplete download') || msg.contains('empty download')) {
+      return '下载不完整，网络可能中断。点重试重新下载。\n$msg';
+    }
+    if (msg.contains('timed out') || msg.contains('stalled')) {
+      return '下载超时。检查网络后点重试。\n$msg';
+    }
     if (kIsWeb && (msg.contains('Failed to fetch') || msg.contains('CORS'))) {
       return '$msg\nLikely a CORS block or network failure: the download '
           'host must send Access-Control-Allow-Origin (hf-mirror and '
@@ -313,12 +320,14 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<NeuTts> _openWebOnce() async {
+    String? activeKey;
     void progress(double fraction, String label) {
       final key = switch (label) {
         'backbone' => modelFiles[0].localName,
         'decoder' => modelFiles[1].localName,
         _ => 'engine',
       };
+      activeKey = key;
       final d = _dl(key);
       if (d.status != _DlStatus.done) d.status = _DlStatus.downloading;
       _report(key, DlProgress(fraction, '下载中（浏览器缓存）…'));
@@ -349,12 +358,18 @@ class _HomePageState extends State<HomePage> {
         );
       }
     } catch (e) {
+      // Only the row that was actually downloading carries the error;
+      // the rest go back to idle instead of all showing the same failure.
       for (final key in ['engine', ...modelFiles.map((f) => f.localName)]) {
         final d = _dl(key);
-        if (d.status == _DlStatus.downloading) {
+        if (d.status != _DlStatus.downloading) continue;
+        d.note = null;
+        if (key == activeKey) {
           d.status = _DlStatus.failed;
-          d.note = null;
           d.error = _downloadErrorHint(e);
+        } else {
+          d.status = _DlStatus.missing;
+          d.error = null;
         }
       }
       if (mounted) setState(() {});

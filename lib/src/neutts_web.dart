@@ -638,8 +638,14 @@ window.dispatchEvent(new Event('$key'));
     if (!response.ok) {
       throw NeuTtsException(-1, 'HTTP ${response.status} fetching $url');
     }
-    final total =
-        int.tryParse(response.headers.get('content-length') ?? '') ?? 0;
+    // Content-Length counts compressed bytes when the host gzips
+    // (GitHub Pages does); the browser hands us decompressed bytes,
+    // so length comparison and progress totals are meaningless then.
+    final encoded =
+        (response.headers.get('content-encoding') ?? '').isNotEmpty;
+    final total = encoded
+        ? 0
+        : int.tryParse(response.headers.get('content-length') ?? '') ?? 0;
     final builder = BytesBuilder(copy: false);
     final reader = response.body?.getReader();
     if (reader == null) {
