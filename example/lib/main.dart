@@ -22,7 +22,13 @@ void main() => runApp(const MaterialApp(
       debugShowCheckedModeBanner: false,
     ));
 
-/// One downloadable file from the mirror.
+class HomePage extends StatefulWidget {
+  const HomePage({super.key});
+  @override
+  State<HomePage> createState() => _HomePageState();
+}
+
+class _HomePageState extends State<HomePage> {
   final _player = AudioPlayer();
   final _textController =
       TextEditingController(text: '你好，我是 V仔，今天想看点什么？');
