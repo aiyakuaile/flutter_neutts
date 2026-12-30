@@ -348,7 +348,7 @@ class _HomePageState extends State<HomePage> {
           collected.add(chunk.buffer.asUint8List());
           if (mounted) {
             setState(() => _metrics =
-                'first chunk ${firstChunkMs} ms, chunks so far $chunks');
+                'first chunk $firstChunkMs ms, chunks so far $chunks');
           }
         },
         onError: (Object e) {
