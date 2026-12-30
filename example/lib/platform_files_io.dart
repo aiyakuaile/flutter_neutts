@@ -34,12 +34,34 @@ class ExampleFiles {
     return digest.toString() == f.sha256;
   }
 
+  /// The two GGUF model files are the synthesis prerequisite; voices
+  /// are downloaded on demand (the selected voice only).
   Future<bool> checkModel() async {
     if (modelDir == null) return false;
-    for (final f in allFiles) {
+    for (final f in modelFiles) {
       if (!await fileOk(f)) return false;
     }
     return true;
+  }
+
+  Future<bool> checkFile(RemoteFile f) async =>
+      modelDir != null && await fileOk(f);
+
+  /// Downloads one file with its own progress (0..1), SHA256-verified.
+  Future<void> downloadOne(
+      RemoteFile f, void Function(double progress) onProgress) async {
+    if (await fileOk(f)) {
+      onProgress(1);
+      return;
+    }
+    await _downloadFile(f, (received) {
+      onProgress(
+          f.bytes > 0 ? (received / f.bytes).clamp(0.0, 1.0) : 0);
+    });
+    if (!await fileOk(f)) {
+      throw Exception('SHA256 mismatch for ${f.localName}');
+    }
+    onProgress(1);
   }
 
   Future<void> download(

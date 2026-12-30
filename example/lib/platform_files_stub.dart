@@ -11,6 +11,10 @@ class ExampleFiles {
   Future<void> init() async {}
   List<RemoteFile> get allFiles => modelFiles;
   Future<bool> checkModel() async => false;
+  Future<bool> checkFile(RemoteFile f) async => false;
+  Future<void> downloadOne(
+          RemoteFile f, void Function(double progress) onProgress) =>
+      throw UnsupportedError('web downloads via openWeb/voiceOpenWeb');
   Future<void> download(
           void Function(double? progress, String label) onProgress) =>
       throw UnsupportedError('web downloads via openWeb');

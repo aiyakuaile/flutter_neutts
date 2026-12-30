@@ -38,8 +38,10 @@ class _HomePageState extends State<HomePage> {
   final Set<String> _openVoices = {};
   bool _modelReady = false;
   bool _downloading = false;
-  double? _downloadProgress;
-  String _downloadLabel = '';
+
+  // Per-file download state, keyed by localName (web engine: 'engine').
+  final Map<String, _FileDl> _fileDl = {};
+  _FileDl _dl(String key) => _fileDl.putIfAbsent(key, _FileDl.new);
 
   NeuTts? _tts;
   String _libVersion = '(not loaded)';
@@ -112,39 +114,84 @@ class _HomePageState extends State<HomePage> {
     } else {
       _modelReady = await _files.checkModel();
       _status = _modelReady ? 'model ready' : 'model not downloaded';
+      for (final f in [..._files.allFiles, encoderFile]) {
+        final d = _dl(f.localName);
+        if (d.status != _DlStatus.downloading) {
+          d.status =
+              await _files.checkFile(f) ? _DlStatus.done : _DlStatus.missing;
+          if (d.status == _DlStatus.done) d.progress = 1;
+        }
+      }
     }
     if (mounted) setState(() {});
   }
 
-  Future<void> _download() async {
-    if (_downloading) return;
+  /// Downloads a single file (native) with its own row progress.
+  Future<void> _downloadOne(RemoteFile f, {String? stateKey}) async {
+    final d = _dl(stateKey ?? f.localName);
+    if (d.status == _DlStatus.downloading) return;
     setState(() {
-      _downloading = true;
-      _downloadProgress = 0;
-      _status = 'downloading...';
+      d.status = _DlStatus.downloading;
+      d.progress = 0;
+      d.error = null;
     });
     try {
       if (kIsWeb) {
-        await _openWeb();
-        _modelReady = true;
-        _status = 'model ready (cached in browser for next visit)';
+        await _downloadOneWeb(f);
       } else {
-        await _files.download((progress, label) {
-          if (mounted) {
-            setState(() {
-              _downloadProgress = progress;
-              _downloadLabel = label;
-            });
-          }
+        await _files.downloadOne(f, (progress) {
+          if (mounted) setState(() => d.progress = progress);
         });
-        _status = 'download complete, SHA256 verified';
       }
+      setState(() {
+        d.status = _DlStatus.done;
+        d.progress = 1;
+      });
     } catch (e) {
-      _status = 'download failed (tap to retry): ${_downloadErrorHint(e)}';
+      setState(() {
+        d.status = _DlStatus.failed;
+        d.error = _downloadErrorHint(e);
+      });
+    }
+    await _checkModel();
+  }
+
+  /// Web: backbone/decoder/engine come through openWeb (progress labels
+  /// map onto their rows); a voice downloads via voiceOpenWeb; the
+  /// encoder downloads during cloning (createVoiceWeb).
+  Future<void> _downloadOneWeb(RemoteFile f) async {
+    if (f.localName == encoderFile.localName) {
+      throw Exception(
+          'on web the encoder downloads during Clone voice (Cache API)');
+    }
+    final voice = voiceDefs.where((v) => 'voices/${v.name}.mtv' == f.localName);
+    if (voice.isNotEmpty) {
+      final tts = await _openWeb();
+      await _ensureVoice(tts, voice.first);
+      return;
+    }
+    await _openWeb();
+    _modelReady = true;
+  }
+
+  Future<void> _downloadAll() async {
+    if (_downloading) return;
+    setState(() => _downloading = true);
+    try {
+      // Required model files first, then the selected voice; other
+      // voices stay on-demand. Encoder lives in the cloning section.
+      for (final f in [
+        ...modelFiles,
+        RemoteFile('voices/${_voice.name}.mtv', 'voices/${_voice.name}.mtv',
+            _voice.sha256, _voice.bytes),
+      ]) {
+        if (_dl(f.localName).status != _DlStatus.done) {
+          await _downloadOne(f);
+        }
+      }
+      _status = 'download complete, SHA256 verified';
     } finally {
       _downloading = false;
-      _downloadProgress = null;
-      _downloadLabel = '';
       await _checkModel();
       if (mounted) setState(() {});
     }
@@ -173,10 +220,16 @@ class _HomePageState extends State<HomePage> {
   Future<NeuTts> _openWeb() async {
     if (_tts != null) return _tts!;
     void progress(double fraction, String label) {
+      final key = switch (label) {
+        'backbone' => modelFiles[0].localName,
+        'decoder' => modelFiles[1].localName,
+        _ => 'engine',
+      };
       if (mounted) {
         setState(() {
-          _downloadProgress = fraction;
-          _downloadLabel = label;
+          final d = _dl(key);
+          d.status = _DlStatus.downloading;
+          d.progress = fraction.clamp(0.0, 1.0);
         });
       }
     }
@@ -195,15 +248,12 @@ class _HomePageState extends State<HomePage> {
         onProgress: progress,
       );
     }
-    for (final v in voiceDefs) {
-      await tts.voiceOpenWeb(
-        name: v.name,
-        voiceUrl: _webMirrorUrl('voices/${v.name}.mtv'),
-        transcript: v.transcript,
-        language: v.language,
-      );
-      _openVoices.add(v.name);
+    for (final f in [...modelFiles]) {
+      _dl(f.localName).status = _DlStatus.done;
+      _dl(f.localName).progress = 1;
     }
+    _dl('engine').status = _DlStatus.done;
+    _dl('engine').progress = 1;
     _libVersion =
         'WASM engine (${tts.threaded ? 'multi-threaded' : 'single-threaded, no COOP/COEP'})';
     return _tts = tts;
@@ -216,11 +266,38 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _ensureVoice(NeuTts tts, VoiceDef voice) async {
     if (_openVoices.contains(voice.name)) return;
-    if (kIsWeb) {
-      await _openWeb(); // opens every voice
-    } else {
-      await _files.openVoice(tts, voice);
+    final f = RemoteFile('voices/${voice.name}.mtv',
+        'voices/${voice.name}.mtv', voice.sha256, voice.bytes);
+    final d = _dl(f.localName);
+    setState(() {
+      d.status = _DlStatus.downloading;
+      d.progress = 0;
+    });
+    try {
+      if (kIsWeb) {
+        await tts.voiceOpenWeb(
+          name: voice.name,
+          voiceUrl: _webMirrorUrl(f.remotePath),
+          transcript: voice.transcript,
+          language: voice.language,
+        );
+      } else {
+        await _files.downloadOne(f, (progress) {
+          if (mounted) setState(() => d.progress = progress);
+        });
+        await _files.openVoice(tts, voice);
+      }
       _openVoices.add(voice.name);
+      setState(() {
+        d.status = _DlStatus.done;
+        d.progress = 1;
+      });
+    } catch (e) {
+      setState(() {
+        d.status = _DlStatus.failed;
+        d.error = _downloadErrorHint(e);
+      });
+      rethrow;
     }
   }
 
@@ -472,8 +549,13 @@ class _HomePageState extends State<HomePage> {
               language: _language,
               onProgress: (fraction, label) {
                 if (mounted) {
-                  setState(() => _cloneStatus =
-                      'downloading $label ${(fraction * 100).toStringAsFixed(0)}%');
+                  setState(() {
+                    final d = _dl(encoderFile.localName);
+                    d.status = _DlStatus.downloading;
+                    d.progress = fraction.clamp(0.0, 1.0);
+                    _cloneStatus =
+                        'downloading $label ${(fraction * 100).toStringAsFixed(0)}%';
+                  });
                 }
               },
             );
@@ -484,14 +566,23 @@ class _HomePageState extends State<HomePage> {
           result = await clone(_webMirrorUrl(encoderFile.remotePath));
         }
         warnings = result.warnings;
+        _dl(encoderFile.localName).status = _DlStatus.done;
+        _dl(encoderFile.localName).progress = 1;
         _openVoices.add('cloned');
       } else {
         await _files.downloadEncoder((progress, label) {
           if (mounted) {
-            setState(() => _cloneStatus =
-                'downloading $label ${((progress ?? 0) * 100).toStringAsFixed(0)}%');
+            setState(() {
+              final d = _dl(encoderFile.localName);
+              d.status = _DlStatus.downloading;
+              d.progress = (progress ?? 0).clamp(0.0, 1.0);
+              _cloneStatus =
+                  'downloading $label ${((progress ?? 0) * 100).toStringAsFixed(0)}%';
+            });
           }
         });
+        _dl(encoderFile.localName).status = _DlStatus.done;
+        _dl(encoderFile.localName).progress = 1;
         if (mounted) setState(() => _cloneStatus = 'cloning...');
         warnings = await _files.cloneVoice(
           samples: samples,
@@ -595,24 +686,50 @@ class _HomePageState extends State<HomePage> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          _section('Model', [
-            Text(_modelReady
-                ? kIsWeb
-                    ? 'Downloaded and cached in the browser'
-                    : 'Downloaded and SHA256-verified in ${_files.modelDir}'
-                : 'Not downloaded yet (about 80 MB)'),
-            if (_downloading) ...[
-              const SizedBox(height: 8),
-              LinearProgressIndicator(value: _downloadProgress),
-              const SizedBox(height: 4),
-              Text('$_downloadLabel '
-                  '${((_downloadProgress ?? 0).clamp(0.0, 1.0) * 100).toStringAsFixed(0)}%'),
-            ],
+          _section('Downloads (per file)', [
+            const Text('Each file downloads separately with its own '
+                'progress. The two model files are required for '
+                'synthesis; voices download on demand (only the one '
+                'you use); the cloning encoder is in Voice cloning.'),
+            const SizedBox(height: 8),
+            if (kIsWeb)
+              _fileRow(
+                keyName: 'engine',
+                title: 'WASM engine (neutts-web)',
+                desc: 'Web 编译库，浏览器运行时下载并缓存',
+                bytes: 20242246,
+                file: modelFiles[0],
+                stateKey: 'engine',
+              ),
+            _fileRow(
+              keyName: modelFiles[0].localName,
+              title: modelFiles[0].localName,
+              desc: '主干模型 backbone（必需，合成前提）',
+              bytes: modelFiles[0].bytes,
+              file: modelFiles[0],
+            ),
+            _fileRow(
+              keyName: modelFiles[1].localName,
+              title: modelFiles[1].localName,
+              desc: '解码模型 decoder（必需，合成前提）',
+              bytes: modelFiles[1].bytes,
+              file: modelFiles[1],
+            ),
+            for (final v in voiceDefs)
+              _fileRow(
+                keyName: 'voices/${v.name}.mtv',
+                title: 'voices/${v.name}.mtv',
+                desc: '音色 ${v.name}（${v.language}，按需下载）',
+                bytes: v.bytes,
+                file: RemoteFile('voices/${v.name}.mtv',
+                    'voices/${v.name}.mtv', v.sha256, v.bytes),
+              ),
             const SizedBox(height: 8),
             FilledButton.icon(
-              onPressed: _downloading ? null : _download,
+              onPressed: _downloading ? null : _downloadAll,
               icon: const Icon(Icons.download),
-              label: Text(_modelReady ? 'Re-check / repair' : 'Download model'),
+              label: const Text(
+                  'Download required model + selected voice'),
             ),
           ]),
           _section('Voice & language', [
@@ -714,6 +831,14 @@ class _HomePageState extends State<HomePage> {
               ),
             ),
             const SizedBox(height: 8),
+            _fileRow(
+              keyName: encoderFile.localName,
+              title: encoderFile.localName,
+              desc: '克隆编码器 encoder（仅克隆时需要，单独下载）',
+              bytes: encoderFile.bytes,
+              file: encoderFile,
+            ),
+            const SizedBox(height: 8),
             Wrap(spacing: 8, runSpacing: 8, children: [
               FilledButton.icon(
                 onPressed: _busy ? null : _toggleRecord,
@@ -759,6 +884,63 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  String _fmtBytes(int bytes) => bytes >= 1024 * 1024
+      ? '${(bytes / 1024 / 1024).toStringAsFixed(1)} MB'
+      : '${(bytes / 1024).toStringAsFixed(0)} KB';
+
+  /// One downloadable file: name, purpose, size, status, its own
+  /// progress bar and its own download/retry button.
+  Widget _fileRow({
+    required String keyName,
+    required String title,
+    required String desc,
+    required int bytes,
+    required RemoteFile? file,
+    String? stateKey,
+  }) {
+    final d = _dl(keyName);
+    final pct = (d.progress.clamp(0.0, 1.0) * 100).toStringAsFixed(0);
+    final statusText = switch (d.status) {
+      _DlStatus.missing => '未下载',
+      _DlStatus.downloading => '下载中 $pct%',
+      _DlStatus.done => '已下载，校验通过',
+      _DlStatus.failed => '下载失败，可重试',
+    };
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Expanded(
+              child: Text('$title · ${_fmtBytes(bytes)}',
+                  style: const TextStyle(fontWeight: FontWeight.w600)),
+            ),
+            Text(statusText),
+            const SizedBox(width: 8),
+            OutlinedButton(
+              onPressed: (file == null ||
+                      d.status == _DlStatus.downloading ||
+                      d.status == _DlStatus.done)
+                  ? null
+                  : () => _downloadOne(file, stateKey: stateKey),
+              child: Text(d.status == _DlStatus.failed ? '重试' : '下载'),
+            ),
+          ]),
+          Text(desc, style: Theme.of(context).textTheme.bodySmall),
+          if (d.status == _DlStatus.downloading ||
+              d.status == _DlStatus.done) ...[
+            const SizedBox(height: 4),
+            LinearProgressIndicator(value: d.progress.clamp(0.0, 1.0)),
+          ],
+          if (d.status == _DlStatus.failed && d.error != null)
+            Text(d.error!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error)),
+        ],
+      ),
+    );
+  }
+
   Widget _section(String title, List<Widget> children) {
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
@@ -775,4 +957,13 @@ class _HomePageState extends State<HomePage> {
       ),
     );
   }
+}
+
+
+enum _DlStatus { missing, downloading, done, failed }
+
+class _FileDl {
+  _DlStatus status = _DlStatus.missing;
+  double progress = 0;
+  String? error;
 }
