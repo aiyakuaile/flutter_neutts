@@ -284,7 +284,8 @@ class NeuTts {
           if (sink == null) return;
           final heap = _module.getProperty<JSFloat32Array>('HEAPF32'.toJS);
           final start = ptr.toDartInt ~/ 4;
-          final view = heap.subarray(start, start + n.toDartInt);
+          final view = heap.callMethod<JSFloat32Array>(
+              'subarray'.toJS, start.toJS, (start + n.toDartInt).toJS);
           sink(Float32List.fromList(view.toDart));
           _free(ptr.toDartInt);
         }).toJS);
@@ -342,7 +343,7 @@ class NeuTts {
     final script = web.document.createElement('script') as web.HTMLScriptElement;
     script.type = 'module';
     script.textContent = '''
-import createNeuTTS from ${url};
+import createNeuTTS from $url;
 window.$key = createNeuTTS;
 window.dispatchEvent(new Event('$key'));
 ''';
@@ -390,9 +391,14 @@ window.dispatchEvent(new Event('$key'));
       return bytes;
     }
     while (true) {
-      final result = await reader.read().toDart;
-      if (result.done) break;
-      final chunk = (result.value as JSUint8Array).toDart;
+      final result = await (reader as JSObject)
+          .callMethod<JSPromise>('read'.toJS)
+          .toDart as JSObject;
+      final doneFlag =
+          result.getProperty<JSBoolean>('done'.toJS).toDart;
+      if (doneFlag) break;
+      final chunk =
+          result.getProperty<JSUint8Array>('value'.toJS).toDart;
       builder.add(chunk);
       onBytes?.call(chunk.length, total);
     }
