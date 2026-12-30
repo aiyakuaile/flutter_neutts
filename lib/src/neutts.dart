@@ -4,7 +4,8 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
-import 'package:flutter/services.dart';
+// Hide Size: dart:ui (re-exported by services) clashes with dart:ffi's Size.
+import 'package:flutter/services.dart' hide Size;
 import 'package:path_provider/path_provider.dart';
 
 import 'bindings.dart';

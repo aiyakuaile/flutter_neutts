@@ -2,6 +2,7 @@
 // documents directory under neutts/ (see README for mirror URLs).
 import 'dart:io';
 
+// ignore: deprecated_member_use -- material_ui split not in older Flutter
 import 'package:flutter/material.dart';
 import 'package:flutter_neutts/flutter_neutts.dart';
 import 'package:path_provider/path_provider.dart';
