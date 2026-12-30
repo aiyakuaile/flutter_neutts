@@ -532,6 +532,16 @@ class NeuTts {
       final factory = await _importModule(url);
       final options = JSObject();
       options.setProperty('wasmBinary'.toJS, wasmBytes.toJS);
+      // The module runs from a blob URL, which cannot be a base for
+      // relative URL construction (Emscripten does
+      // new URL('.', import.meta.url) and new URL(wasm, ...) and
+      // throws Invalid URL). Pin locateFile/mainScriptUrlOrBlob so
+      // it never resolves against the blob URL; wasm bytes are
+      // supplied directly and data is embedded.
+      options.setProperty('mainScriptUrlOrBlob'.toJS, url.toJS);
+      options.setProperty(
+          'locateFile'.toJS,
+          ((JSString path, JSString prefix) => path).toJS);
       if (threaded) {
         options.setProperty(
             'poolSize'.toJS, (web.window.navigator.hardwareConcurrency).toJS);
