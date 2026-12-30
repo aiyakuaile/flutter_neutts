@@ -6,16 +6,16 @@
 // voice selection, whole-utterance synthesis, streaming synthesis,
 // language support query, library version, stop/interrupt.
 import 'dart:async';
-import 'dart:io';
-import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:audioplayers/audioplayers.dart';
-import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 // ignore: deprecated_member_use -- material_ui split not in older Flutter
 import 'package:flutter/material.dart';
 import 'package:flutter_neutts/flutter_neutts.dart';
-import 'package:path_provider/path_provider.dart';
+
+import 'model_defs.dart';
+import 'platform_files.dart';
 
 void main() => runApp(const MaterialApp(
       home: HomePage(),
@@ -23,76 +23,12 @@ void main() => runApp(const MaterialApp(
     ));
 
 /// One downloadable file from the mirror.
-class _RemoteFile {
-  const _RemoteFile(this.remotePath, this.localName, this.sha256, this.bytes);
-  final String remotePath;
-  final String localName;
-  final String sha256;
-  final int bytes;
-}
-
-/// Community ungated mirror (byte-identical to the gated upstream repo).
-/// hf-mirror is tried first for mainland-China networks, official host
-/// is the fallback; swap the order if you are elsewhere.
-const _hosts = ['https://hf-mirror.com', 'https://huggingface.co'];
-const _repo = 'Kiyowwu/neuvoice-models';
-
-const _modelFiles = [
-  _RemoteFile(
-      'core/neutts-backbone-q8_0.gguf',
-      'neutts-backbone-q8_0.gguf',
-      '03385d49ed39ff33cb560cb996b4d687c2bd504d9f9cc4bc1e829ee6deb7c119',
-      54083840),
-  _RemoteFile(
-      'core/neutts-decoder-q8_0.gguf',
-      'neutts-decoder-q8_0.gguf',
-      '3d08dd4dc9ba827b15aa14dc6e3f84bf5fee78d72f4e70ceb204090025bdc72d',
-      24452704),
-];
-
-/// Built-in voices available on the mirror, with the transcript of each
-/// voice recording (from upstream `voices.json`). A voice speaks best in
-/// its own language but can read other languages.
-class _Voice {
-  const _Voice(this.name, this.language, this.transcript, this.sha256);
-  final String name;
-  final String language;
-  final String transcript;
-  final String sha256;
-}
-
-const _voices = [
-  _Voice('wei', 'zh', '原子如此微小,以至于这句话末尾的句号处可以',
-      'cc5b07399c4ed3b24f3c9be91e3d8d4f5c045bae2b9ea690cff7417f5181c1f8'),
-  _Voice('mei', 'zh', '薄墙不可能长时间抵抗得住一次坚决的',
-      'e590e90b3300548838bf66dbe6608e39f7bdaa089818bafce715e20631640819'),
-  _Voice('hao', 'zh', '土耳其三面环海：西面是爱琴海，北面是黑海',
-      'e1fb0ef28716c666ef4045e305dd881201281306b2199ef347f812a3a5d45b00'),
-  _Voice('amelia', 'en',
-      'It is part of the National Underground Railroad Network',
-      '70269ae8443989c559e65ff56c9d2e30bc9dd5f64bd411f4cc375f782011a48e'),
-  _Voice('camille', 'fr', 'Il peut être tiré en fil fin, qui peut être tordu',
-      '40803ece455a4b124c60212cee381cecb121b52a790bd5ebd4b898ee49b962a0'),
-  _Voice('haruka', 'ja', 'この共鳴では、磁場と電波の作用で',
-      'a36b4389780693d10860b75aa97248b5e6412c4f551c194b96542c496ab1165d'),
-  _Voice('minji', 'ko', '잠수함은 물밑에서 움직이도록 설계된 배이며,',
-      '1a80ca5b32a7c29dd18b892be07ab21c6abacbcdab50291b67402de67fdfa1b7'),
-];
-
-const _languages = ['zh', 'en', 'fr', 'de', 'es', 'pt', 'it', 'ko', 'ja'];
-
-class HomePage extends StatefulWidget {
-  const HomePage({super.key});
-  @override
-  State<HomePage> createState() => _HomePageState();
-}
-
-class _HomePageState extends State<HomePage> {
   final _player = AudioPlayer();
   final _textController =
       TextEditingController(text: '你好，我是 V仔，今天想看点什么？');
 
-  String? _modelDir;
+  final _files = ExampleFiles();
+  final Set<String> _openVoices = {};
   bool _modelReady = false;
   bool _downloading = false;
   double? _downloadProgress;
@@ -102,7 +38,7 @@ class _HomePageState extends State<HomePage> {
   String _libVersion = '(not loaded)';
   String _langSupport = '';
 
-  _Voice _voice = _voices.first;
+  VoiceDef _voice = voiceDefs.first;
   String _language = 'zh';
 
   bool _busy = false;
@@ -126,79 +62,51 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _init() async {
-    final support = await getApplicationSupportDirectory();
-    _modelDir = '${support.path}/neutts';
-    await Directory(_modelDir!).create(recursive: true);
+    await _files.init();
     await _checkModel();
-    try {
-      _libVersion = NeuTts.version;
-    } catch (e) {
-      _libVersion = 'error: $e';
+    if (!kIsWeb) {
+      try {
+        _libVersion = NeuTts.version;
+      } catch (e) {
+        _libVersion = 'error: $e';
+      }
     }
     if (mounted) setState(() {});
   }
 
-  List<_RemoteFile> get _allFiles => [
-        ..._modelFiles,
-        for (final v in _voices)
-          _RemoteFile('voices/${v.name}.mtv', 'voices/${v.name}.mtv',
-              v.sha256, 0),
-      ];
-
-  Future<bool> _fileOk(_RemoteFile f) async {
-    final file = File('$_modelDir/${f.localName}');
-    if (!await file.exists()) return false;
-    if (f.bytes > 0 && await file.length() != f.bytes) return false;
-    final digest = await sha256.bind(file.openRead()).first;
-    return digest.toString() == f.sha256;
-  }
-
   Future<void> _checkModel() async {
-    if (_modelDir == null) return;
-    var ok = true;
-    for (final f in _allFiles) {
-      if (!await _fileOk(f)) {
-        ok = false;
-        break;
-      }
+    if (kIsWeb) {
+      _status = _modelReady ? 'model ready (browser cache)' : 'model not downloaded';
+    } else {
+      _modelReady = await _files.checkModel();
+      _status = _modelReady ? 'model ready' : 'model not downloaded';
     }
-    _modelReady = ok;
-    _status = ok ? 'model ready' : 'model not downloaded';
     if (mounted) setState(() {});
   }
 
   Future<void> _download() async {
-    if (_downloading || _modelDir == null) return;
+    if (_downloading) return;
     setState(() {
       _downloading = true;
       _downloadProgress = 0;
       _status = 'downloading...';
     });
     try {
-      final files = _allFiles;
-      var totalBytes = 0;
-      for (final f in files) {
-        totalBytes += f.bytes;
-      }
-      var doneBytes = 0;
-      for (final f in files) {
-        if (await _fileOk(f)) {
-          doneBytes += f.bytes;
-          continue;
-        }
-        setState(() => _downloadLabel = f.localName);
-        await _downloadFile(f, (received) {
-          if (totalBytes > 0 && mounted) {
-            setState(() =>
-                _downloadProgress = (doneBytes + received) / totalBytes);
+      if (kIsWeb) {
+        await _openWeb();
+        _modelReady = true;
+        _status = 'model ready (cached in browser for next visit)';
+      } else {
+        await _files.download((progress, label) {
+          if (mounted) {
+            setState(() {
+              _downloadProgress = progress;
+              _downloadLabel = label;
+            });
           }
         });
-        if (!await _fileOk(f)) {
-          throw Exception('SHA256 mismatch for ${f.localName}');
-        }
-        doneBytes += f.bytes;
+        _status = 'download complete, SHA256 verified';
       }
-      _status = 'download complete, SHA256 verified';
     } catch (e) {
       _status = 'download failed (tap to retry): $e';
     } finally {
@@ -210,49 +118,51 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  Future<void> _downloadFile(
-      _RemoteFile f, void Function(int received) onProgress) async {
-    Object? lastError;
-    for (final host in _hosts) {
-      try {
-        final client = HttpClient();
-        try {
-          final request = await client
-              .getUrl(Uri.parse('$host/$_repo/resolve/main/${f.remotePath}'));
-          final response = await request.close();
-          if (response.statusCode != 200) {
-            throw HttpException('HTTP ${response.statusCode} from $host');
-          }
-          final target = File('$_modelDir/${f.localName}');
-          await target.parent.create(recursive: true);
-          final tmp = File('${target.path}.part');
-          final sink = tmp.openWrite();
-          var received = 0;
-          await for (final chunk in response) {
-            sink.add(chunk);
-            received += chunk.length;
-            onProgress(received);
-          }
-          await sink.close();
-          await tmp.rename(target.path);
-          return;
-        } finally {
-          client.close();
+  String _mirrorUrl(String remotePath) =>
+      '${mirrorHosts.first}/$mirrorRepo/resolve/main/$remotePath';
+
+  /// Web: download engine + model (Cache API), open all voices.
+  Future<NeuTts> _openWeb() async {
+    if (_tts != null) return _tts!;
+    final tts = await NeuTts.openWeb(
+      backboneUrl: _mirrorUrl(modelFiles[0].remotePath),
+      decoderUrl: _mirrorUrl(modelFiles[1].remotePath),
+      onProgress: (fraction, label) {
+        if (mounted) {
+          setState(() {
+            _downloadProgress = fraction;
+            _downloadLabel = label;
+          });
         }
-      } catch (e) {
-        lastError = e;
-      }
+      },
+    );
+    for (final v in voiceDefs) {
+      await tts.voiceOpenWeb(
+        name: v.name,
+        voiceUrl: _mirrorUrl('voices/${v.name}.mtv'),
+        transcript: v.transcript,
+        language: v.language,
+      );
+      _openVoices.add(v.name);
     }
-    throw Exception('all hosts failed for ${f.localName}: $lastError');
+    _libVersion =
+        'WASM engine (${tts.threaded ? 'multi-threaded' : 'single-threaded, no COOP/COEP'})';
+    return _tts = tts;
   }
 
   Future<NeuTts> _ensureTts() async {
-    _tts ??= NeuTts.open(
-      backbonePath: '$_modelDir/neutts-backbone-q8_0.gguf',
-      decoderPath: '$_modelDir/neutts-decoder-q8_0.gguf',
-      dataDir: await NeuTts.bundledDataDir(),
-    );
-    return _tts!;
+    if (kIsWeb) return _openWeb();
+    return _tts ??= await _files.openTts();
+  }
+
+  Future<void> _ensureVoice(NeuTts tts, VoiceDef voice) async {
+    if (_openVoices.contains(voice.name)) return;
+    if (kIsWeb) {
+      await _openWeb(); // opens every voice
+    } else {
+      await _files.openVoice(tts, voice);
+      _openVoices.add(voice.name);
+    }
   }
 
   Future<void> _refreshLangSupport() async {
@@ -260,7 +170,7 @@ class _HomePageState extends State<HomePage> {
     try {
       final tts = await _ensureTts();
       final parts = [
-        for (final lang in _languages)
+        for (final lang in languageCodes)
           '$lang:${tts.supportsLanguage(lang) ? 'yes' : 'no'}'
       ];
       _langSupport = parts.join('  ');
@@ -280,29 +190,16 @@ class _HomePageState extends State<HomePage> {
     });
     final sw = Stopwatch()..start();
     try {
-      final dir = _modelDir!;
-      final voice = _voice;
-      final language = _language;
-      final text = _textController.text;
-      final dataDir = await NeuTts.bundledDataDir();
-      final pcm = await Isolate.run(() {
-        final tts = NeuTts.open(
-          backbonePath: '$dir/neutts-backbone-q8_0.gguf',
-          decoderPath: '$dir/neutts-decoder-q8_0.gguf',
-          dataDir: dataDir,
-        );
-        try {
-          tts.voiceOpen(
-            name: voice.name,
-            voicePath: '$dir/voices/${voice.name}.mtv',
-            transcript: voice.transcript,
-            language: voice.language,
-          );
-          return tts.synthesize(text, voice: voice.name, language: language);
-        } finally {
-          tts.close();
-        }
-      });
+      final Float32List pcm;
+      if (kIsWeb) {
+        final tts = await _ensureTts();
+        await _ensureVoice(tts, _voice);
+        pcm = await tts.synthesizeAsync(_textController.text,
+            voice: _voice.name, language: _language);
+      } else {
+        pcm = await _files.synthWhole(
+            _voice, _language, _textController.text);
+      }
       sw.stop();
       await _playPcm(pcm);
       final audioSec = pcm.length / NeuTts.sampleRate;
@@ -334,10 +231,10 @@ class _HomePageState extends State<HomePage> {
     final collected = BytesBuilder();
     try {
       final tts = await _ensureTts();
-      final stream = tts.synthesizeStream(
+      await _ensureVoice(tts, _voice);
+      final stream = tts.synthesizeStreamByVoice(
         _textController.text,
-        voicePath: '$_modelDir/voices/${_voice.name}.mtv',
-        voiceTranscript: _voice.transcript,
+        voice: _voice.name,
         language: _language,
       );
       final done = Completer<void>();
@@ -389,11 +286,8 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _playPcm(Float32List pcm) async {
-    final tmp = await getTemporaryDirectory();
-    final file = File('${tmp.path}/neutts_example.wav');
-    await file.writeAsBytes(_wavBytes(pcm), flush: true);
     await _player.stop();
-    await _player.play(DeviceFileSource(file.path));
+    await _player.play(BytesSource(_wavBytes(pcm), mimeType: 'audio/wav'));
   }
 
   /// Wraps float32 PCM in a 16-bit WAV container for playback.
@@ -433,7 +327,7 @@ class _HomePageState extends State<HomePage> {
         children: [
           _section('Model', [
             Text(_modelReady
-                ? 'Downloaded and SHA256-verified in $_modelDir'
+                ? kIsWeb ? 'Downloaded and cached in the browser' : 'Downloaded and SHA256-verified in ${_files.modelDir}'
                 : 'Not downloaded yet (about 80 MB)'),
             if (_downloading) ...[
               const SizedBox(height: 8),
@@ -452,10 +346,10 @@ class _HomePageState extends State<HomePage> {
           _section('Voice & language', [
             Row(children: [
               const Text('Voice: '),
-              DropdownButton<_Voice>(
+              DropdownButton<VoiceDef>(
                 value: _voice,
                 items: [
-                  for (final v in _voices)
+                  for (final v in voiceDefs)
                     DropdownMenuItem(
                         value: v, child: Text('${v.name} (${v.language})')),
                 ],
@@ -472,7 +366,7 @@ class _HomePageState extends State<HomePage> {
               DropdownButton<String>(
                 value: _language,
                 items: [
-                  for (final lang in _languages)
+                  for (final lang in languageCodes)
                     DropdownMenuItem(value: lang, child: Text(lang)),
                 ],
                 onChanged: (v) {

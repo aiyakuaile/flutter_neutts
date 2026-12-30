@@ -30,6 +30,7 @@ for Flutter, via FFI. Nine languages including Chinese, streaming PCM output,
   | macOS | arm64 | Apple silicon; no Intel slice upstream |
   | Windows | x64, arm64 | |
   | Linux | x64, arm64 | |
+  | Web | WASM (SIMD) | see "Web" below |
 
   The platform build scripts pick the tarball matching the target
   architecture automatically (Android ABI / `CMAKE_SYSTEM_PROCESSOR`).
@@ -92,7 +93,7 @@ stop/interrupt.
 
 ```bash
 cd example
-flutter run          # pick a device: Android, iOS, macOS, Windows or Linux
+flutter run          # Android, iOS, macOS, Windows, Linux, or: flutter run -d chrome
 ```
 
 Tap **Download model** first (about 80 MB from a community mirror, verified
@@ -100,6 +101,52 @@ against pinned SHA256 digests, hf-mirror with official-host fallback), then
 pick a voice and synthesize. Note the example collects streamed chunks and
 plays them at the end while showing first-chunk latency; a production app
 would feed chunks into a PCM stream player as they arrive.
+
+## Web
+
+Web runs the same runtime compiled to WebAssembly (Emscripten; bridge in
+`web/native/`, built by CI into `neutts-web.mjs/.wasm` plus a
+multi-threaded `neutts-web-mt` pair, published as individual Release
+assets). There are no file paths in a browser, so web uses URL/bytes
+variants of the API; everything else (voices, streaming, PCM format) is
+the same:
+
+```dart
+final tts = await NeuTts.openWeb(
+  backboneUrl: 'https://…/neutts-backbone-q8_0.gguf',
+  decoderUrl: 'https://…/neutts-decoder-q8_0.gguf',
+  onProgress: (fraction, label) { /* download progress */ },
+);
+await tts.voiceOpenWeb(
+  name: 'wei',
+  voiceUrl: 'https://…/voices/wei.mtv',
+  transcript: '<transcript of the voice recording>',
+  language: 'zh',
+);
+final pcm = await tts.synthesizeAsync('你好，我是 V仔。',
+    voice: 'wei', language: 'zh');
+// or streaming: tts.synthesizeStreamByVoice(...)
+```
+
+- **First visit downloads ~80 MB** (model) plus the WASM engine; both are
+  stored in the browser Cache API, so later visits start from cache.
+  The text front-end data (including Chinese) is embedded in the WASM
+  module. Japanese is not in the web build (107 MB dictionary).
+- **Multi-threading needs cross-origin isolation.** Serve the page with
+  `Cross-Origin-Opener-Policy: same-origin` and
+  `Cross-Origin-Embedder-Policy: require-corp` and the threaded build is
+  used automatically (`tts.threaded == true`). Without those headers
+  the single-threaded build runs instead — it works, just slower.
+  `flutter run -d chrome` does not set the headers.
+- **WASM SIMD is required** (all modern browsers).
+- The engine files default to this repo's GitHub Release assets
+  (first shipped in v0.2.0). Pass `wasmBaseUrl` to `openWeb` to self-host
+  `neutts-web*.mjs/.wasm` next to your app instead — recommended if your
+  COEP policy blocks cross-origin fetches.
+- On web, `NeuTts.open`/`voiceOpen`/`synthesize` (path/sync variants)
+  throw `UnsupportedError`; on native, `openWeb`/`voiceOpenWeb` throw.
+  `synthesizeAsync` and `synthesizeStreamByVoice` work on both.
+
 
 ## Downloading the model at runtime
 

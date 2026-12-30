@@ -1,0 +1,145 @@
+// Native file handling for the example: model download to disk with
+// SHA256 verification, and whole-utterance synthesis on a worker isolate.
+import 'dart:io';
+import 'dart:isolate';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter_neutts/flutter_neutts.dart';
+import 'package:path_provider/path_provider.dart';
+
+import 'model_defs.dart';
+
+class ExampleFiles {
+  String? modelDir;
+
+  Future<void> init() async {
+    final support = await getApplicationSupportDirectory();
+    modelDir = '${support.path}/neutts';
+    await Directory(modelDir!).create(recursive: true);
+  }
+
+  List<RemoteFile> get allFiles => [
+        ...modelFiles,
+        for (final v in voiceDefs)
+          RemoteFile('voices/${v.name}.mtv', 'voices/${v.name}.mtv',
+              v.sha256, 0),
+      ];
+
+  Future<bool> fileOk(RemoteFile f) async {
+    final file = File('$modelDir/${f.localName}');
+    if (!await file.exists()) return false;
+    if (f.bytes > 0 && await file.length() != f.bytes) return false;
+    final digest = await sha256.bind(file.openRead()).first;
+    return digest.toString() == f.sha256;
+  }
+
+  Future<bool> checkModel() async {
+    if (modelDir == null) return false;
+    for (final f in allFiles) {
+      if (!await fileOk(f)) return false;
+    }
+    return true;
+  }
+
+  Future<void> download(
+      void Function(double? progress, String label) onProgress) async {
+    final files = allFiles;
+    var totalBytes = 0;
+    for (final f in files) {
+      totalBytes += f.bytes;
+    }
+    var doneBytes = 0;
+    for (final f in files) {
+      if (await fileOk(f)) {
+        doneBytes += f.bytes;
+        continue;
+      }
+      onProgress(totalBytes > 0 ? doneBytes / totalBytes : null, f.localName);
+      await _downloadFile(f, (received) {
+        onProgress(
+            totalBytes > 0 ? (doneBytes + received) / totalBytes : null,
+            f.localName);
+      });
+      if (!await fileOk(f)) {
+        throw Exception('SHA256 mismatch for ${f.localName}');
+      }
+      doneBytes += f.bytes;
+    }
+  }
+
+  Future<void> _downloadFile(
+      RemoteFile f, void Function(int received) onProgress) async {
+    Object? lastError;
+    for (final host in mirrorHosts) {
+      try {
+        final client = HttpClient();
+        try {
+          final request = await client.getUrl(
+              Uri.parse('$host/$mirrorRepo/resolve/main/${f.remotePath}'));
+          final response = await request.close();
+          if (response.statusCode != 200) {
+            throw HttpException('HTTP ${response.statusCode} from $host');
+          }
+          final target = File('$modelDir/${f.localName}');
+          await target.parent.create(recursive: true);
+          final tmp = File('${target.path}.part');
+          final sink = tmp.openWrite();
+          var received = 0;
+          await for (final chunk in response) {
+            sink.add(chunk);
+            received += chunk.length;
+            onProgress(received);
+          }
+          await sink.close();
+          await tmp.rename(target.path);
+          return;
+        } finally {
+          client.close();
+        }
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    throw Exception('all hosts failed for ${f.localName}: $lastError');
+  }
+
+  Future<NeuTts> openTts() async => NeuTts.open(
+        backbonePath: '$modelDir/neutts-backbone-q8_0.gguf',
+        decoderPath: '$modelDir/neutts-decoder-q8_0.gguf',
+        dataDir: await NeuTts.bundledDataDir(),
+      );
+
+  Future<void> openVoice(NeuTts tts, VoiceDef voice) async {
+    tts.voiceOpen(
+      name: voice.name,
+      voicePath: '$modelDir/voices/${voice.name}.mtv',
+      transcript: voice.transcript,
+      language: voice.language,
+    );
+  }
+
+  Future<Float32List> synthWhole(
+      VoiceDef voice, String language, String text) async {
+    final dir = modelDir!;
+    final dataDir = await NeuTts.bundledDataDir();
+    return Isolate.run(() {
+      final tts = NeuTts.open(
+        backbonePath: '$dir/neutts-backbone-q8_0.gguf',
+        decoderPath: '$dir/neutts-decoder-q8_0.gguf',
+        dataDir: dataDir,
+      );
+      try {
+        tts.voiceOpen(
+          name: voice.name,
+          voicePath: '$dir/voices/${voice.name}.mtv',
+          transcript: voice.transcript,
+          language: voice.language,
+        );
+        return tts.synthesize(text, voice: voice.name, language: language);
+      } finally {
+        tts.close();
+      }
+    });
+  }
+}

@@ -46,6 +46,8 @@ jobs:
             os: ubuntu-latest
           - platform: linux-arm64
             os: ubuntu-24.04-arm
+          - platform: web
+            os: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -139,6 +141,27 @@ jobs:
           cp -R licenses "$GITHUB_WORKSPACE/pkg/" 2>/dev/null || true
           test -f "$GITHUB_WORKSPACE/pkg/libneutts.so" || { echo "::error::libneutts.so not produced"; exit 1; }
 
+
+      # ---------- Web (WASM) ----------
+      - name: Set up Emscripten
+        if: matrix.platform == 'web'
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 4.0.23
+
+      - name: Build Web (WASM, threaded + single-threaded)
+        if: matrix.platform == 'web'
+        shell: bash
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
+          mkdir -p pkg
+          tool/build_web.sh "$GITHUB_WORKSPACE/neutts-upstream" "$GITHUB_WORKSPACE/pkg"
+          cp neutts-upstream/runtime/LICENSE neutts-upstream/runtime/THIRD_PARTY_NOTICES.md pkg/ 2>/dev/null || true
+          cp -R neutts-upstream/runtime/licenses pkg/ 2>/dev/null || true
+          for f in neutts-web.mjs neutts-web.wasm neutts-web-mt.mjs neutts-web-mt.wasm; do
+            test -f "pkg/$f" || { echo "::error::$f not produced"; exit 1; }
+          done
+
       - name: Package tarball
         shell: bash
         run: |
@@ -178,9 +201,20 @@ jobs:
             echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Extract web assets for direct browser loading
+        shell: bash
+        run: |
+          # The web loader fetches neutts-web*.mjs/.wasm as individual
+          # release assets (a tarball cannot be loaded by a browser).
+          web_tar=$(ls flutter_neutts-*-web.tar.gz)
+          tar -xzf "$web_tar" neutts-web.mjs neutts-web.wasm \
+            neutts-web-mt.mjs neutts-web-mt.wasm
+
       - name: Checksums
         shell: bash
-        run: sha256sum flutter_neutts-*.tar.gz > SHA256SUMS && cat SHA256SUMS
+        run: |
+          sha256sum flutter_neutts-*.tar.gz neutts-web*.mjs neutts-web*.wasm > SHA256SUMS
+          cat SHA256SUMS
 
       - name: Create release
         uses: softprops/action-gh-release@v2
@@ -193,4 +227,8 @@ jobs:
             Model files are NOT included; apps download them at runtime.
           files: |
             flutter_neutts-*.tar.gz
+            neutts-web.mjs
+            neutts-web.wasm
+            neutts-web-mt.mjs
+            neutts-web-mt.wasm
             SHA256SUMS
