@@ -57,7 +57,7 @@ endforeach()
 # Fast inner loops are written for ARM/AVX2; Emscripten maps them to
 # WASM SIMD. Without this the engine is many times slower than realtime.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/wasm_compat.h")
-    set(_compat "SHELL:$<$<COMPILE_LANGUAGE:CXX>:-include \\\"${CMAKE_CURRENT_SOURCE_DIR}/wasm_compat.h\\\">")
+    set(_compat "SHELL:$<$<COMPILE_LANGUAGE:CXX>:-include ${CMAKE_CURRENT_SOURCE_DIR}/wasm_compat.h>")
 endif()
 target_compile_options(neutts_engine PRIVATE -mavx2 -D__F16C__=1 ${_compat})
 
