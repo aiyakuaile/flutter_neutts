@@ -39,7 +39,7 @@ jobs:
           # and macos tarballs: two macOS jobs queue behind each other
           # and the second gets cancelled after ~15 minutes queued.
           - platform: apple
-            os: macos-14
+            os: macos-latest
           - platform: android-x86_64
             os: ubuntu-latest
           - platform: windows-x64
