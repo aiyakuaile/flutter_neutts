@@ -1,0 +1,122 @@
+// flutter_neutts Android build: downloads the prebuilt libneutts.so for
+// arm64-v8a from this repository's GitHub Release at build time and verifies
+// it against the release SHA256SUMS. Fails loudly on any download/verify error.
+group = "com.aiyakuaile.flutter_neutts"
+version = "1.0"
+
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath("com.android.tools.build:gradle:8.7.3")
+    }
+}
+
+rootProject.allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+apply plugin: "com.android.library"
+
+android {
+    namespace = "com.aiyakuaile.flutter_neutts"
+    compileSdk = 35
+
+    defaultConfig {
+        minSdk = 24
+        ndk {
+            abiFilters "arm64-v8a"
+        }
+    }
+
+    sourceSets {
+        main {
+            jniLibs.srcDirs = ["build/prebuilt/jniLibs"]
+            // neutts-data (text front-end) + manifest, extracted at runtime
+            // by NeuTts.bundledDataDir().
+            assets.srcDirs = ["build/prebuilt/assets"]
+        }
+    }
+}
+
+def prebuiltVersion = new File(project.projectDir, "../prebuilt_version.txt").text.trim()
+def releaseBase = "https://github.com/aiyakuaile/flutter_neutts/releases/download/v${prebuiltVersion}"
+def assetName = "flutter_neutts-${prebuiltVersion}-android-arm64.tar.gz"
+def prebuiltDir = new File(project.buildDir, "prebuilt")
+def soFile = new File(prebuiltDir, "jniLibs/arm64-v8a/libneutts.so")
+
+tasks.register("fetchNeuttsPrebuilt") {
+    description = "Download and verify the prebuilt NeuTTS native library"
+    outputs.file(soFile)
+    doLast {
+        if (soFile.exists()) {
+            return
+        }
+        prebuiltDir.mkdirs()
+        def tarball = new File(prebuiltDir, assetName)
+        def sums = new File(prebuiltDir, "SHA256SUMS")
+        try {
+            new URL("${releaseBase}/${assetName}").withInputStream { input ->
+                tarball.withOutputStream { out -> out << input }
+            }
+            new URL("${releaseBase}/SHA256SUMS").withInputStream { input ->
+                sums.withOutputStream { out -> out << input }
+            }
+        } catch (Exception e) {
+            throw new GradleException(
+                "flutter_neutts: failed to download prebuilt library from ${releaseBase}/${assetName}. " +
+                "Check network access and that release v${prebuiltVersion} exists. Cause: ${e.message}", e)
+        }
+        def expected = null
+        sums.eachLine { line ->
+            def parts = line.trim().split(/\s+/)
+            if (parts.length >= 2 && parts[1].replace("*", "") == assetName) {
+                expected = parts[0].toLowerCase()
+            }
+        }
+        if (expected == null) {
+            throw new GradleException("flutter_neutts: ${assetName} not listed in release SHA256SUMS")
+        }
+        def digest = java.security.MessageDigest.getInstance("SHA-256")
+        tarball.withInputStream { input ->
+            byte[] buf = new byte[8192]
+            int n
+            while ((n = input.read(buf)) > 0) digest.update(buf, 0, n)
+        }
+        def actual = digest.digest().collect { String.format("%02x", it) }.join()
+        if (actual != expected) {
+            tarball.delete()
+            throw new GradleException(
+                "flutter_neutts: SHA256 mismatch for ${assetName} (expected ${expected}, got ${actual})")
+        }
+        def extractDir = new File(prebuiltDir, "extract")
+        extractDir.mkdirs()
+        ant.untar(src: tarball, dest: extractDir, compression: "gzip")
+        def srcSo = new File(extractDir, "libneutts.so")
+        if (!srcSo.exists()) {
+            throw new GradleException("flutter_neutts: libneutts.so missing in ${assetName}")
+        }
+        soFile.parentFile.mkdirs()
+        soFile.bytes = srcSo.bytes
+        def dataSrc = new File(extractDir, "neutts-data")
+        if (!dataSrc.exists()) {
+            throw new GradleException("flutter_neutts: neutts-data missing in ${assetName}")
+        }
+        def assetsDir = new File(prebuiltDir, "assets")
+        def dataDst = new File(assetsDir, "neutts-data")
+        ant.copy(todir: dataDst) { fileset(dir: dataSrc) }
+        def manifest = new File(assetsDir, "neutts-data-manifest.txt")
+        def lines = []
+        dataSrc.eachFileRecurse(groovy.io.FileType.FILES) { f ->
+            lines << dataSrc.toPath().relativize(f.toPath()).toString()
+        }
+        manifest.text = lines.sort().join("\n") + "\n"
+    }
+}
+
+tasks.named("preBuild").configure { dependsOn("fetchNeuttsPrebuilt") }

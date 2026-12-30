@@ -1,0 +1,114 @@
+# flutter_neutts
+
+On-device [NeuTTS Mini 1](https://github.com/neuphonic/neutts) text-to-speech
+for Flutter, via FFI. Nine languages including Chinese, streaming PCM output,
+24 kHz mono float32.
+
+## Architecture
+
+- **Native libraries are prebuilt, never compiled by app builds.**
+  GitHub Actions in this repo builds `libneutts` for Android arm64, iOS,
+  macOS, Windows x64 and Linux x64 from a pinned upstream commit
+  (`neuphonic/neutts` v2.1.0, `dfd1c3c88297c190f69ca6b7f7b3431373a211fa`)
+  and publishes tarballs + `SHA256SUMS` to this repo's Releases.
+  The plugin's platform build scripts (Gradle / CocoaPods / CMake) download
+  the matching tarball at app build time and verify its SHA256; any download
+  or checksum failure fails the build with a clear error.
+- **Model files are not in this repo and not in the app package.**
+  The app downloads them at runtime (about 80 MB) and passes file paths to
+  the plugin, same pattern as Whisper/TinyASR model downloads.
+- **Text front-end data** (`neutts-data`) ships inside the prebuilt tarballs.
+  `NeuTts.bundledDataDir()` resolves it per platform (Android: extracted
+  from app assets on first use; desktop: beside the executable; Apple:
+  inside `NeuTTS.xcframework`).
+- **Telemetry is off.** The plugin always opens models with
+  `telemetry = 0`, and CI builds carry no reporting endpoint.
+
+## Usage
+
+```yaml
+dependencies:
+  flutter_neutts:
+    git:
+      url: https://github.com/aiyakuaile/flutter_neutts.git
+      ref: v0.1.0
+```
+
+```dart
+import 'package:flutter_neutts/flutter_neutts.dart';
+
+final tts = NeuTts.open(
+  backbonePath: '$modelDir/neutts-backbone-q8_0.gguf',
+  decoderPath: '$modelDir/neutts-decoder-q8_0.gguf',
+  dataDir: await NeuTts.bundledDataDir(),
+);
+tts.voiceOpen(
+  name: 'lin',
+  voicePath: '$modelDir/voices/lin.mtv',
+  transcript: '<transcript of the voice recording>',
+  language: 'zh',
+);
+
+// Whole utterance (blocking; use a worker isolate for long text):
+final pcm = tts.synthesize('你好，我是 V仔。', voice: 'lin', language: 'zh');
+
+// Or streaming chunks on a worker isolate:
+await for (final chunk in tts.synthesizeStream(
+  '你好，我是 V仔，今天想看点什么？',
+  voicePath: '$modelDir/voices/lin.mtv',
+  voiceTranscript: '<transcript of the voice recording>',
+  language: 'zh',
+)) {
+  // play chunk (Float32List, 24 kHz mono)
+}
+
+tts.close();
+```
+
+One call speaks at most 30 seconds; split longer text at sentences.
+Built-in Chinese voices: `wei` (male), `lin` (female), `jun` (male).
+Each voice file needs the transcript of its recording (see `voices.json`
+in the upstream repo / model mirror).
+
+## Downloading the model at runtime
+
+Upstream model files are in a gated Hugging Face repo
+(`neuphonic/neutts-mini-1`, account + terms + token). Community ungated
+mirrors carry byte-identical files and can be downloaded without a token,
+for example:
+
+- `https://huggingface.co/exoplanet/neutts-mini-1`
+- `https://huggingface.co/Kiyowwu/neuvoice-models`
+- `https://huggingface.co/lunahr/neutts-mini-1-ungated`
+
+Files needed for synthesis with built-in voices:
+
+- `neutts-backbone-q8_0.gguf` (~54 MB)
+- `neutts-decoder-q8_0.gguf` (~24 MB)
+- `voices/<name>.mtv` + its transcript
+
+Voice cloning additionally needs `neutts-voice-encoder-q8_0.gguf` (~49 MB).
+For mainland-China users, route Hugging Face downloads through a mirror
+(e.g. hf-mirror) with fallback to the official host, and verify SHA256
+against the mirror's `SHA256SUMS` where provided.
+
+## Releasing prebuilt libraries
+
+1. Bump `prebuilt_version.txt` and the podspec/pubspec versions.
+2. Push a tag `v<version>` (or run the workflow manually with a version).
+3. CI builds all five platforms and publishes the Release.
+4. To upgrade the upstream runtime, change `NEUTTS_REF` in
+   `.github/workflows/build-prebuilt.yml`, then repeat the above.
+
+Normal pushes only run `flutter analyze`; native builds never run on push.
+
+## Licensing
+
+- This plugin's own code: MIT (see `LICENSE`).
+- NeuTTS model and runtime: **NeuTTS Open License 1.1** — free for
+  personal use and for companies under the license's annual-revenue
+  threshold (USD 1M at the time of writing); above it a commercial license
+  from Neuphonic is required. Generated audio is covered by the same terms.
+  Read the `LICENSE` shipped in each prebuilt tarball before shipping.
+- Built-in voice recordings have their own attribution requirements
+  (see `VOICES.md` upstream).

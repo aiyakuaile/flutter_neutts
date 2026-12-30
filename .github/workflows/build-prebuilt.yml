@@ -1,0 +1,183 @@
+name: Build prebuilt native libraries
+
+# Heavy native builds run only on version tags or manual dispatch.
+# Normal pushes run the lightweight analyze workflow instead.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (without leading v), e.g. 0.1.0"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  # Pinned upstream NeuTTS runtime. Bump deliberately, then re-run this
+  # workflow and update prebuilt_version.txt to the new release version.
+  NEUTTS_REPO: neuphonic/neutts
+  NEUTTS_REF: dfd1c3c88297c190f69ca6b7f7b3431373a211fa
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: android-arm64
+            os: ubuntu-latest
+          - platform: ios
+            os: macos-latest
+          - platform: macos
+            os: macos-latest
+          - platform: windows-x64
+            os: windows-latest
+          - platform: linux-x64
+            os: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Clone pinned NeuTTS runtime
+        shell: bash
+        run: |
+          git clone --filter=blob:none https://github.com/${NEUTTS_REPO}.git neutts-upstream
+          cd neutts-upstream
+          git checkout ${NEUTTS_REF}
+          git submodule update --init --recursive --depth 1
+
+      # ---------- Android ----------
+      - name: Set up Android NDK r28
+        if: matrix.platform == 'android-arm64'
+        uses: nttld/setup-ndk@v1
+        id: setup-ndk
+        with:
+          ndk-version: r28
+
+      - name: Build Android (arm64)
+        if: matrix.platform == 'android-arm64'
+        shell: bash
+        env:
+          ANDROID_NDK: ${{ steps.setup-ndk.outputs.ndk-path }}
+        run: |
+          cd neutts-upstream/runtime
+          scripts/build_android.sh --abi arm64-v8a --out "$GITHUB_WORKSPACE/dist/android"
+          mkdir -p "$GITHUB_WORKSPACE/pkg"
+          cp "$GITHUB_WORKSPACE/dist/android/libs/arm64-v8a/libneutts.so" "$GITHUB_WORKSPACE/pkg/"
+          cp -R "$GITHUB_WORKSPACE/dist/android/neutts-data" "$GITHUB_WORKSPACE/pkg/"
+          cp LICENSE THIRD_PARTY_NOTICES.md "$GITHUB_WORKSPACE/pkg/" 2>/dev/null || true
+          cp -R licenses "$GITHUB_WORKSPACE/pkg/" 2>/dev/null || true
+
+      # ---------- Apple ----------
+      - name: Build Apple (${{ matrix.platform }})
+        if: matrix.platform == 'ios' || matrix.platform == 'macos'
+        shell: bash
+        env:
+          # No usage reporting endpoint in our builds.
+          NEUTTS_TELEMETRY_URL: ""
+        run: |
+          cd neutts-upstream/runtime
+          if [ "${{ matrix.platform }}" = "ios" ]; then
+            scripts/build_apple.sh --slices "ios ios-sim" --out "$GITHUB_WORKSPACE/dist/apple"
+          else
+            scripts/build_apple.sh --slices "macos" --out "$GITHUB_WORKSPACE/dist/apple"
+          fi
+          mkdir -p "$GITHUB_WORKSPACE/pkg"
+          # NeuTTS.xcframework carries the neutts-data folder inside each slice.
+          cp -R "$GITHUB_WORKSPACE/dist/apple/NeuTTS.xcframework" "$GITHUB_WORKSPACE/pkg/"
+          cp LICENSE THIRD_PARTY_NOTICES.md "$GITHUB_WORKSPACE/pkg/" 2>/dev/null || true
+          cp -R licenses "$GITHUB_WORKSPACE/pkg/" 2>/dev/null || true
+          test -d "$GITHUB_WORKSPACE/pkg/NeuTTS.xcframework" || { echo "::error::NeuTTS.xcframework not produced"; exit 1; }
+
+      # ---------- Windows / Linux (CMake) ----------
+      - name: Build Windows x64
+        if: matrix.platform == 'windows-x64'
+        shell: bash
+        run: |
+          cd neutts-upstream/runtime
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -T ClangCL \
+            -DNEUTTS_SHARED=ON -DNEUTTS_CLI=OFF -DNEUTTS_TESTS=OFF
+          cmake --build build -j --config Release
+          mkdir -p "$GITHUB_WORKSPACE/pkg"
+          find build -name 'neutts.dll' -exec cp {} "$GITHUB_WORKSPACE/pkg/" \;
+          find build -type d -name 'neutts-data' -exec cp -R {} "$GITHUB_WORKSPACE/pkg/" \;
+          cp LICENSE THIRD_PARTY_NOTICES.md "$GITHUB_WORKSPACE/pkg/" 2>/dev/null || true
+          cp -R licenses "$GITHUB_WORKSPACE/pkg/" 2>/dev/null || true
+          test -f "$GITHUB_WORKSPACE/pkg/neutts.dll" || { echo "::error::neutts.dll not produced"; exit 1; }
+
+      - name: Build Linux x64
+        if: matrix.platform == 'linux-x64'
+        shell: bash
+        run: |
+          cd neutts-upstream/runtime
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DNEUTTS_SHARED=ON -DNEUTTS_CLI=OFF -DNEUTTS_TESTS=OFF
+          cmake --build build -j
+          mkdir -p "$GITHUB_WORKSPACE/pkg"
+          find build -name 'libneutts.so*' -exec cp {} "$GITHUB_WORKSPACE/pkg/" \;
+          find build -type d -name 'neutts-data' -exec cp -R {} "$GITHUB_WORKSPACE/pkg/" \;
+          cp LICENSE THIRD_PARTY_NOTICES.md "$GITHUB_WORKSPACE/pkg/" 2>/dev/null || true
+          cp -R licenses "$GITHUB_WORKSPACE/pkg/" 2>/dev/null || true
+          test -f "$GITHUB_WORKSPACE/pkg/libneutts.so" || { echo "::error::libneutts.so not produced"; exit 1; }
+
+      - name: Package tarball
+        shell: bash
+        run: |
+          cd "$GITHUB_WORKSPACE/pkg"
+          tar -czf "$GITHUB_WORKSPACE/flutter_neutts-${{ steps.ver.outputs.version }}-${{ matrix.platform }}.tar.gz" .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: flutter_neutts-${{ matrix.platform }}
+          path: flutter_neutts-*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+
+      - name: Resolve version
+        id: ver
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "version=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checksums
+        shell: bash
+        run: sha256sum flutter_neutts-*.tar.gz > SHA256SUMS && cat SHA256SUMS
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: flutter_neutts v${{ steps.ver.outputs.version }}
+          body: |
+            Prebuilt NeuTTS native libraries (upstream neuphonic/neutts @ ${{ env.NEUTTS_REF }}).
+            Downloaded automatically at app build time by the plugin's platform build scripts.
+            Model files are NOT included; apps download them at runtime.
+          files: |
+            flutter_neutts-*.tar.gz
+            SHA256SUMS

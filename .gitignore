@@ -1,0 +1,13 @@
+.dart_tool/
+build/
+*.iml
+.idea/
+# Downloaded prebuilt native libraries (fetched at build time from Releases)
+android/build/
+ios/Frameworks/
+macos/Frameworks/
+windows/prebuilt/
+linux/prebuilt/
+# Local test artifacts
+*.wav
+models/
